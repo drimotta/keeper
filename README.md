@@ -8,9 +8,15 @@ It is a Rust **library** meant to be embedded in a host application, plus a
 **CLI** for testing and evaluation. Kotlin (Android) and Swift (iOS, macOS)
 apps use it through a separate FFI layer.
 
-> **Status: planning.** Nothing below is implemented yet. The API and CLI
-> shown here are the targets described in
-> [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+> **Status: scaffold.** The workspace, the library's entry points and the
+> `keeper` CLI exist, but no analysis yet: `keeper analyze` reports that
+> audio decoding is not implemented. Everything else below is the target
+> described in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+>
+> ```bash
+> cargo test
+> cargo run -p keeper -- --help
+> ```
 
 ## Scope
 

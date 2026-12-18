@@ -31,7 +31,7 @@ output.
 | Item            | Choice                                   | Notes                                             |
 |-----------------|------------------------------------------|---------------------------------------------------|
 | Language        | Rust, edition 2024                       | Toolchain pinned via `rust-toolchain.toml`        |
-| Package shape   | Cargo virtual workspace | `src/keeper/` (core lib + feature-gated CLIs), `src/keeper-uniffi/` (Kotlin/Swift FFI), `src/bindings/{android,apple}/` |
+| Package shape   | Cargo virtual workspace | `src/keeper/` (core lib + feature-gated CLIs; exists), `src/keeper-uniffi/` (Kotlin/Swift FFI), `src/keeper-c/` (C ABI), `src/bindings/{android,apple}/` (planned) |
 | Build           | Cargo, `--offline` always                | All crates vendored under `vendor/`               |
 | Lint / format   | `clippy` (`-D warnings`), `rustfmt`      | Shipped with the toolchain, no network needed     |
 | Cross-platform  | `rust-std` for every target, `cargo-ndk`, `cargo-dinghy` | Copied in ahead of time; see `docs/IMPLEMENTATION_PLAN.md` §6.4 |

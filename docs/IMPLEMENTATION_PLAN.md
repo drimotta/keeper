@@ -173,7 +173,7 @@ src/keeper/
 │   │   ├── datasets.rs
 │   │   └── report.rs
 │   └── bin/
-│       ├── keeper.rs           # analysis CLI (feature `cli`)
+│       ├── keeper/             # analysis CLI (feature `cli`): main.rs, args.rs
 │       └── keeper-eval.rs      # evaluation CLI (features `cli`, `eval`, `testkit`)
 ├── tests/                      # integration tests (public API only)
 │   ├── fixtures/               # tiny committed audio files (< 100 KB each)
@@ -461,6 +461,10 @@ pub enum KeeperError {
     Io(#[from] std::io::Error),
 }
 ```
+
+While the pipeline is being built, a temporary
+`NotImplemented { feature: &'static str }` variant reports stages that don't
+exist yet. It is removed once phase 1 is complete.
 
 ### 4.4 Configuration
 
@@ -959,22 +963,26 @@ milestone is one worktree/branch and several small commits.
 
 **Tests first**
 - `tests/api_surface.rs`: `keeper::Analyzer`, `AnalyzerConfig`, `Analysis`
-  and `KeeperError` are nameable from outside the crate. Stubs return
-  `Err(KeeperError::UnsupportedFormat)`.
+  and `KeeperError` are nameable from outside the crate. Until decoding
+  lands, `analyze_path` reports a missing file as `KeeperError::Io` and a
+  readable one as `KeeperError::NotImplemented`.
+- `tests/cli.rs`: `keeper --version`, `--help`, usage errors (exit 2) and
+  `keeper analyze` reaching the library (exit 1 with the library's message).
 - `cargo test --no-default-features` compiles. This guards the rule that the
   library never depends on CLI crates.
 
 **Tasks**
 1. Turn the repository into the virtual workspace of
    [§3.1](#31-workspace-layout): move the scaffold to `src/keeper/`, replace
-   `src/main.rs` with `src/lib.rs` + `src/bin/keeper.rs`, declare
+   `src/main.rs` with `src/lib.rs` + `src/bin/keeper/main.rs`, declare
    `[[bin]] required-features = ["cli"]` and the feature table from
    [§3.3](#33-feature-flags). Shared lints, release profiles and
    `[workspace.package]` metadata (`authors`, `publish = false`, see
    [§3.5](#35-names-and-identifiers)) live in the workspace `Cargo.toml`.
    `src/keeper-uniffi/` and `src/keeper-c/` are created later, in F1 and F5.
-2. Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to `lib.rs`.
-   `missing_docs` enforces the doc-comment convention mechanically.
+2. Add `#![forbid(unsafe_code)]` to `lib.rs`, and `missing_docs = "warn"`
+   to the workspace lints. `missing_docs` enforces the doc-comment
+   convention mechanically.
 3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy`,
    `rustfmt` and the `targets` from [§6.4](#64-cross-platform-builds-and-tests)),
    `rustfmt.toml` and `clippy.toml`.
@@ -982,6 +990,11 @@ milestone is one worktree/branch and several small commits.
    ([§6.1](#61-vendoring)).
 5. Add `scripts/ci.sh` ([§6.3](#63-ci-script)) and `scripts/targets.txt`.
 6. Add a stub `KeeperError` and the result types with their doc comments.
+
+**Status (2026-12-18):** tasks 1, 2 and 6 are done, plus a `clippy.toml` and
+a dependency-free `keeper` CLI (`help`, `--version`, `analyze`). Its
+argument parser is hand-written until `clap` is vendored (task 4). Remaining:
+tasks 3–5.
 
 **Done when:** `scripts/ci.sh` passes with networking disabled, including
 `cargo check` for all eleven targets.
