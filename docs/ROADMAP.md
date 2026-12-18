@@ -80,7 +80,7 @@ metronome and one key.
 - Public `Analyzer` API (including a streaming `Session` for PCM pushed in
   chunks) and `keeper analyze` CLI with JSON/text output.
 - `keeper-eval` running against local copies of public datasets.
-- FFI track: the `keeper-ffi` crate (UniFFI), an Android AAR for Kotlin and
+- FFI track: the `keeper-uniffi` crate (UniFFI), an Android AAR for Kotlin and
   a Swift package (XCFramework) for iOS and macOS, each with an idiomatic
   async wrapper, cancellation and progress.
 

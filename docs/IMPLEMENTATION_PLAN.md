@@ -91,7 +91,7 @@ keeper/
 ├── scripts/                    # ci.sh, targets.txt, build-android.sh, build-apple.sh, make-fixtures.sh
 ├── src/
 │   ├── keeper/                 # core library + test CLIs (this section, below)
-│   ├── keeper-ffi/             # UniFFI layer for Kotlin and Swift (§4.5)
+│   ├── keeper-uniffi/             # UniFFI layer for Kotlin and Swift (§4.5)
 │   └── bindings/
 │       ├── android/            # Gradle library module → AAR (Kotlin)
 │       └── apple/              # Swift package wrapping an XCFramework
@@ -100,9 +100,9 @@ keeper/
 
 | Crate / project | Kind | Depends on | Consumers |
 |-----------------|------|------------|-----------|
-| `keeper` | Rust library + feature-gated bins | vendored crates only | Rust hosts, `keeper-ffi`, the CLIs |
-| `keeper-ffi` | Rust `cdylib` + `staticlib` | `keeper` public API, `uniffi` | `bindings/android`, `bindings/apple` |
-| `bindings/android` | Gradle Android library | `libkeeper_ffi.so` per ABI + generated Kotlin | Kotlin host app |
+| `keeper` | Rust library + feature-gated bins | vendored crates only | Rust hosts, `keeper-uniffi`, the CLIs |
+| `keeper-uniffi` | Rust `cdylib` + `staticlib` | `keeper` public API, `uniffi` | `bindings/android`, `bindings/apple` |
+| `bindings/android` | Gradle Android library | `libkeeper_uniffi.so` per ABI + generated Kotlin | Kotlin host app |
 | `bindings/apple` | Swift package | XCFramework + generated Swift | Swift host app |
 
 The core never knows the FFI exists. The FFI crate never reaches past the
@@ -198,9 +198,9 @@ audio, dsp, seq ──▶ (nothing internal except error)
 Across crates:
 
 ```
-bindings/* ──▶ keeper-ffi (generated code only)
-keeper-ffi ──▶ keeper public API
-keeper     ──▶ (never keeper-ffi or bindings)
+bindings/* ──▶ keeper-uniffi (generated code only)
+keeper-uniffi ──▶ keeper public API
+keeper     ──▶ (never keeper-uniffi or bindings)
 ```
 
 Why: `seq` and `dsp` stay reusable and trivially unit-testable; `tempo` and
@@ -441,10 +441,10 @@ Key knobs:
 | `key.profile` | `Profile::Temperley` | Key template family (chosen by eval) |
 | `segmentation` | `Segmentation::Global` | Phase 2: `Quantized { … }`; phase 3: `Free { … }` |
 
-### 4.5 FFI layer for Kotlin and Swift (`keeper-ffi`)
+### 4.5 FFI layer for Kotlin and Swift (`keeper-uniffi`)
 
 The Android and iOS host apps are written in Kotlin and Swift. They use
-Keeper through `keeper-ffi`, a separate crate on top of the core's public
+Keeper through `keeper-uniffi`, a separate crate on top of the core's public
 API (see [§3.1](#31-workspace-layout)).
 
 **Tool: UniFFI** (Mozilla), used in proc-macro mode (no UDL file).
@@ -579,7 +579,7 @@ unexpected, including a caught panic.
 - **No hand-written `unsafe`.** The UniFFI macros generate `unsafe` code, so
   `forbid(unsafe_code)` can't be used here. Instead a test greps the crate
   for `unsafe` outside generated code.
-- **Panics never cross the boundary.** The `keeper-ffi` release profiles
+- **Panics never cross the boundary.** The `keeper-uniffi` release profiles
   keep `panic = "unwind"`. UniFFI catches panics at the boundary, and they
   surface as `KeeperFfiError::Internal`. The core is panic-free by design
   anyway ([§12](#12-performance-robustness-and-error-handling)).
@@ -592,7 +592,7 @@ unexpected, including a caught panic.
   load-time checksums catch a mismatch between the native library and the
   generated code.
 - **Crate types:** `["lib", "cdylib", "staticlib"]`. Android loads the
-  `cdylib` (`libkeeper_ffi.so`). Apple platforms link the `staticlib`
+  `cdylib` (`libkeeper_uniffi.so`). Apple platforms link the `staticlib`
   through an XCFramework, which avoids embedding and signing a dynamic
   library. `lib` is for Rust tests and `uniffi-bindgen`.
 
@@ -724,7 +724,7 @@ done
   These are linkers, not dependencies: the pure-Rust rule still holds.
 - `cargo-ndk` and `cargo-dinghy`, built from vendored sources, for running
   tests on Android emulators and iOS simulators.
-- For the bindings ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-ffi)):
+- For the bindings ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-uniffi)):
   a JDK, the Kotlin compiler, Gradle with a local Maven mirror (Android
   Gradle Plugin, Kotlin, coroutines, JNA), Android emulator system images,
   and the iOS simulator runtimes in Xcode.
@@ -772,7 +772,7 @@ milestone is one worktree/branch and several small commits.
    `src/main.rs` with `src/lib.rs` + `src/bin/keeper.rs`, declare
    `[[bin]] required-features = ["cli"]` and the feature table from
    [§3.3](#33-feature-flags). Shared lints and release profiles live in the
-   workspace `Cargo.toml`. `src/keeper-ffi/` is created later, in F1.
+   workspace `Cargo.toml`. `src/keeper-uniffi/` is created later, in F1.
 2. Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to `lib.rs`.
    `missing_docs` enforces the doc-comment convention mechanically.
 3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy`,
@@ -1164,10 +1164,10 @@ consciously renegotiated, with the reasons recorded in `EVAL_RESULTS.md`.
 The FFI work starts once the M9 facade is stable and runs alongside M10.
 F2 and F3 are independent of each other and can run in parallel. F4 closes
 phase 1. From then on, **every milestone that adds a public result field
-also updates `keeper-ffi` and the binding tests**. That is part of its
+also updates `keeper-uniffi` and the binding tests**. That is part of its
 "done when".
 
-#### F1 — `keeper-ffi` crate
+#### F1 — `keeper-uniffi` crate
 
 **Goal:** the complete Rust side of the FFI, tested without Kotlin or Swift.
 
@@ -1186,20 +1186,20 @@ also updates `keeper-ffi` and the binding tests**. That is part of its
   100 ms.
 - Progress: the observer receives non-decreasing fractions, at most 10 calls
   per second.
-- The grep test: no hand-written `unsafe` in `src/keeper-ffi/src/`.
+- The grep test: no hand-written `unsafe` in `src/keeper-uniffi/src/`.
 
 **Tasks**
-1. `src/keeper-ffi/` with `lib.rs` (exports), `records.rs`, `convert.rs`,
+1. `src/keeper-uniffi/` with `lib.rs` (exports), `records.rs`, `convert.rs`,
    `error.rs`, `control.rs`, `log.rs`, and `src/bin/uniffi-bindgen.rs`.
-2. Add `keeper-ffi` to the workspace with
+2. Add `keeper-uniffi` to the workspace with
    `crate-type = ["lib", "cdylib", "staticlib"]`. Add a `release-mobile`
    profile (`lto = "fat"`, `codegen-units = 1`, `strip = true`,
    `panic = "unwind"`) and measure `opt-level = 3` against `"s"` for speed
    and size before picking one.
-3. Extend `scripts/ci.sh`: `cargo check -p keeper-ffi` for every mobile
+3. Extend `scripts/ci.sh`: `cargo check -p keeper-uniffi` for every mobile
    target, and generate both bindings once to catch generator errors.
 
-**Done when:** tests pass, and `cargo check -p keeper-ffi` passes for all
+**Done when:** tests pass, and `cargo check -p keeper-uniffi` passes for all
 Android and iOS targets.
 
 #### F2 — Kotlin bindings (Android)
@@ -1515,7 +1515,7 @@ usual test-first flow. The order below is a suggestion.
 | Integration | `tests/*.rs` | Public API and CLI only, on committed fixtures | Every `cargo test` |
 | Synthetic eval | `keeper-eval synthetic` | Hundreds of seeded scenarios, aggregate metrics | `scripts/ci.sh` |
 | Real-data eval | `keeper-eval dataset` | Public + in-house datasets vs committed baselines | `scripts/ci.sh` when `KEEPER_DATASETS` is set; before every merge to `main` |
-| FFI (Rust side) | `src/keeper-ffi/` unit tests | Conversions, error mapping, session and cancellation behaviour | Every `cargo test` |
+| FFI (Rust side) | `src/keeper-uniffi/` unit tests | Conversions, error mapping, session and cancellation behaviour | Every `cargo test` |
 | Bindings | Kotlin (JVM + Android emulator), Swift (macOS + iOS simulator) | The public Kotlin/Swift API, platform decoders feeding `PcmSession`, cross-language parity | Every merge to `main` |
 | Benchmarks | `benches/` (criterion) | Per-stage throughput | On demand; before merging perf-sensitive changes |
 
@@ -1602,7 +1602,7 @@ Answered so far (2026-12-18):
   only.
 - Phase 3: signal processing only, no trained models.
 - Mobile host languages: Kotlin on Android, Swift on iOS, through a separate
-  FFI crate ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-ffi)).
+  FFI crate ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-uniffi)).
 
 1. **Desktop host language.** On Linux, macOS and Windows, is the host app
    Rust (uses the core crate directly), Kotlin on the JVM (needs desktop

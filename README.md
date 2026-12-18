@@ -26,8 +26,8 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the exit criteria of each phase.
 
 ```
 src/keeper/        core library + test CLIs (keeper, keeper-eval)
-src/keeper-ffi/    UniFFI layer exposing the core to Kotlin and Swift
-src/bindings/      Android library (AAR) and Swift package built on keeper-ffi
+src/keeper-uniffi/    UniFFI layer exposing the core to Kotlin and Swift
+src/bindings/      Android library (AAR) and Swift package built on keeper-uniffi
 docs/              roadmap and implementation plan
 ```
 

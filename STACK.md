@@ -26,7 +26,7 @@ output.
 | Item            | Choice                                   | Notes                                             |
 |-----------------|------------------------------------------|---------------------------------------------------|
 | Language        | Rust, edition 2024                       | Toolchain pinned via `rust-toolchain.toml`        |
-| Package shape   | Cargo virtual workspace | `src/keeper/` (core lib + feature-gated CLIs), `src/keeper-ffi/` (Kotlin/Swift FFI), `src/bindings/{android,apple}/` |
+| Package shape   | Cargo virtual workspace | `src/keeper/` (core lib + feature-gated CLIs), `src/keeper-uniffi/` (Kotlin/Swift FFI), `src/bindings/{android,apple}/` |
 | Build           | Cargo, `--offline` always                | All crates vendored under `vendor/`               |
 | Lint / format   | `clippy` (`-D warnings`), `rustfmt`      | Shipped with the toolchain, no network needed     |
 | Cross-platform  | `rust-std` for every target, `cargo-ndk`, `cargo-dinghy` | Copied in ahead of time; see `docs/IMPLEMENTATION_PLAN.md` §6.4 |
@@ -46,7 +46,7 @@ output.
 plain `Vec<f32>` plus a small row-major `Matrix` type, and add them only if
 profiling shows the need. This keeps the library light for the host app.
 
-## FFI crate (`keeper-ffi`)
+## FFI crate (`keeper-uniffi`)
 
 | Crate    | Purpose                                                    | License |
 |----------|------------------------------------------------------------|---------|
