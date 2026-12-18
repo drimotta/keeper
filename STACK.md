@@ -44,7 +44,9 @@ profiling shows the need. This keeps the library light for the host app.
 | Crate                 | Feature  | Purpose                                                    |
 |-----------------------|----------|------------------------------------------------------------|
 | `ffmpeg-next` (static)| `ffmpeg` | Formats symphonia lacks (Opus, WMA, etc.). C dependency, opt-in |
-| `tract-onnx`          | `ml`     | Pure-Rust inference for a small embedded beat-activation network (phase 3, gated by a decision) |
+
+Keeper is **signal processing only**: no machine-learning or inference
+crates (`tract`, `ort`, `candle`, `burn`, …) and no embedded model weights.
 
 ## Air-gap rules
 

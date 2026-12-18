@@ -23,6 +23,8 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
    are feature-gated.
 5. **Air-gapped by construction.** Vendored crates, offline builds, no
    network at build or run time.
+6. **Signal processing only.** No trained models of any kind, including ones
+   that would run offline inside the binary.
 
 ## Phases at a glance
 
@@ -31,7 +33,7 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 | 0 | Foundations: tooling, decoding, synthetic test signals, metrics | — | Planned |
 | 1 | Constant tempo and key | Onset envelope + autocorrelation, DP beat tracking, chroma + key profiles | Planned |
 | 2 | Changing but quantized tempo and key | HMM / Viterbi over tempo and key states | Planned |
-| 3 | Free timing (no metronome) and microtonal music | Continuous tempo tracking, high-resolution pitch histograms, scale inference; optional embedded ML | Research |
+| 3 | Free timing (no metronome) and microtonal music | Continuous tempo tracking, high-resolution pitch histograms, scale inference | Research |
 
 ## Phase 0 — Foundations
 
@@ -100,9 +102,9 @@ music outside 12-tone equal temperament.
 - Robust onset detection for soft attacks (SuperFlux, complex domain).
 - Continuous tempo curve from inter-beat intervals (fine-grained HMM or
   particle filter).
-- **Decision gate:** if DSP-only beat tracking plateaus, embed a small
-  self-trained beat-activation network run by `tract` (pure Rust, offline).
-  This requires a product decision (see open questions in the plan).
+- Multi-cue beat observation: band-wise onsets, harmonic change and
+  predominant local pulse fused into one signal, standing in for the trained
+  beat activations used by state-of-the-art trackers.
 - High-resolution pitch-class histograms (1 cent bins), tonic detection,
   scale inference as a set of cents, matching against known systems (EDOs,
   just intonation, maqam, raga), tuning drift tracking.
@@ -117,7 +119,7 @@ contested.
   must not *preclude* streaming later, though.
 - Source separation, transcription, or chord labelling as end-user features.
   Chords may appear internally as an intermediate step.
-- Any network access or cloud model.
+- Any network access, cloud model, or trained model.
 - Bindings to other languages. The host app consumes the Rust crate directly.
   A C ABI can come later if needed.
 
@@ -129,5 +131,5 @@ contested.
 | Relative major/minor and modal ambiguity | Report runner-up key with confidence; use MIREX weighted score |
 | Recordings not tuned to A440 | Global (phase 1) and time-varying (phase 3) tuning estimation |
 | Exotic formats symphonia can't decode | Opt-in `ffmpeg` feature with a statically linked FFmpeg |
-| DSP ceiling on free-timed music | Phase 3 ML decision gate with an embedded, offline model |
+| Signal-processing ceiling on free-timed music | Fuse several cues (band-wise onsets, harmonic change, local pulse); measure the gap to published neural trackers and accept it |
 | Dataset licensing | Datasets stay outside the repo and are used for internal evaluation only |

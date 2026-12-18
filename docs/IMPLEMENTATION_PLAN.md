@@ -44,6 +44,11 @@ shape every milestone.
   small and signed, and show how the work evolved: a failing test, then the
   code that makes it pass, then the refactor. No `Co-Authored-By` lines.
 - **Privacy.** Nothing from this repository is published.
+- **Signal processing only.** No trained models (neural networks, learned
+  classifiers, embedded weights), even ones that run offline. This was
+  decided by the product owner on 2026-12-18. Fitting a handful of
+  documented parameters (thresholds, fusion weights, a confidence mapping) on
+  a dev split by grid search is allowed; that is tuning, not a model.
 
 ## 2. Glossary
 
@@ -168,7 +173,6 @@ Why: `seq` and `dsp` stay reusable and trivially unit-testable; `tempo` and
 | `testkit` | no      | `testkit` module (also enabled for tests via dev-dependency self-reference) |
 | `plots`   | no      | Debug PNGs of intermediate features via `plotters` |
 | `ffmpeg`  | no      | FFmpeg decoding fallback (C dependency, static) |
-| `ml`      | no      | Phase 3 embedded beat-activation model via `tract` |
 
 `cli` is on by default so that `cargo run -- analyze song.mp3` just works for
 developers. The host app opts out:
@@ -896,8 +900,8 @@ segment-wise M7 tracker when it outperforms it.
    and harmonic-change feature for downbeats.
 4. Run for 3 and 4 beats per bar and keep the higher likelihood. Report it
    as `Segment::meter`.
-5. Note: downbeat accuracy without a learned activation function will be
-   modest. Track it, but don't gate phase 2 on it.
+5. Note: downbeat accuracy from hand-crafted features will be modest.
+   Track it, but don't gate phase 2 on it.
 
 ### M14 — Key segmentation
 
@@ -959,8 +963,8 @@ usual test-first flow. The order below is a suggestion.
   producing ≤ 1 false onset per 10 s.
 - **Tasks:** SuperFlux (maximum filter across frequency before differencing,
   which suppresses vibrato); a complex-domain detection function (needs STFT
-  phase from M4); a learned-free fusion (weighted sum with weights picked on
-  dev); keep the M5 detector as the default until the new one wins on the
+  phase from M4); a fusion of the two as a fixed weighted sum, with the
+  weight picked by grid search on dev; keep the M5 detector as the default until the new one wins on the
   phase 1 suite.
 
 ### M17 — Continuous tempo
@@ -976,21 +980,34 @@ usual test-first flow. The order below is a suggestion.
   particle filter over (phase, period) if the state space becomes too large.
   Evaluate on SMC_MIREX and the in-house set.
 
-### M18 — ML decision gate (beat activation)
+### M18 — Multi-cue beat observation
 
-- **Decision criterion,** written down before work starts: if the M16 and M17
-  beat F-measure on the SMC dev split stays below an agreed threshold
-  (proposal: 0.5), propose the embedded model to the product owner. This
-  needs explicit approval ([§13](#13-open-questions)).
-- **If approved:** train a small temporal convolutional network (≈ 100 k
-  parameters, Davies & Böck 2019 style) on beat datasets whose licenses allow
-  it, on a separate machine. Export to ONNX, embed with `include_bytes!`,
-  and run with `tract-onnx` behind the `ml` feature. Its output (beat
-  activation per frame) replaces the onset envelope as the observation in
-  M13/M17, so the decoder is unchanged.
-- **Tests:** inference output matches reference values exported at training
-  time to 1e-4; determinism across runs; model size and inference time
-  asserted. A model card goes in `docs/MODEL_CARD.md`.
+- **Why:** state-of-the-art beat trackers replace the onset envelope with a
+  beat activation from a trained network. Keeper is signal-processing only
+  ([§1](#1-conventions)), so this milestone gets as close as hand-crafted
+  features allow by combining several cues into one observation signal.
+- **Tests first:** on synthetic material where one cue is missing (no drums;
+  legato strings; a sparse piano with long sustains), the fused observation
+  gives beat F at least as high as the best single cue, and never more than
+  0.02 below it on the phase 1 suite. Each cue has its own unit tests on
+  signals built to trigger it (a chord change every 2 beats for the
+  harmonic-change cue, for example).
+- **Tasks:**
+  1. Band-wise onset functions: spectral flux in 4–6 frequency bands, each
+     normalised on its own, so a quiet hi-hat isn't drowned out by a loud
+     bass.
+  2. A harmonic-change detection function: the distance between consecutive
+     beat-scale chroma frames (Harte, Sandler & Gasser 2006). Chord changes
+     tend to fall on beats and downbeats even when there are no attacks.
+  3. Predominant local pulse (PLP, Grosche & Müller 2011): turns each cue
+     into a smooth, locally periodic curve, which is robust when attacks
+     are soft.
+  4. Fusion: a fixed weighted sum of the normalised cues. The weights are a
+     few documented constants found by grid search on dev. The output feeds
+     M13/M17 in place of the onset envelope, so the decoders are unchanged.
+- **Expectation:** on expressive, unaccompanied recordings this will still
+  trail published neural trackers. The goal is the best signal-processing
+  result, with the gap measured and recorded in `docs/EVAL_RESULTS.md`.
 
 ### M19 — High-resolution pitch analysis
 
@@ -1112,8 +1129,8 @@ changes the plan.
    enough, or are Opus, WMA or others required? Those bring in a statically
    linked FFmpeg (C toolchain on the air-gapped machine).
 2. **Host app targets.** Which OSes and architectures will the host app
-   run on (desktop only, mobile, WebAssembly)? This affects FFmpeg, `tract`
-   and the performance budget.
+   run on (desktop only, mobile, WebAssembly)? This affects FFmpeg and the
+   performance budget.
 3. **Toolchain.** What is the host app's Rust version? This crate's MSRV
    must not exceed it.
 4. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
@@ -1124,13 +1141,11 @@ changes the plan.
    modes beyond major/minor (Dorian, Mixolydian) before phase 3?
 6. **Phase 2 granularity.** Minimum segment length that's useful to the host
    app (seconds, bars)?
-7. **ML in phase 3.** Is a small self-trained model embedded in the binary
-   acceptable under "no external model", or is DSP-only a hard requirement?
-8. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
+7. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
    archive?
-9. **Datasets.** Which datasets can legally be copied into the air-gapped
+8. **Datasets.** Which datasets can legally be copied into the air-gapped
    environment? Is there an in-house catalogue that could be annotated?
-10. **Latency and resources.** Is the < 2 s budget right? Memory ceiling?
+9. **Latency and resources.** Is the < 2 s budget right? Memory ceiling?
     Will streaming/incremental analysis ever be needed?
 
 ## 14. References
@@ -1147,8 +1162,8 @@ changes the plan.
   Structure in Musical Audio" (bar pointer), ISMIR 2006.
 - F. Krebs, S. Böck, G. Widmer, "An Efficient State-Space Model for Joint
   Tempo and Meter Tracking", ISMIR 2015.
-- M. E. P. Davies, S. Böck, "Temporal Convolutional Networks for Musical
-  Audio Beat Tracking", EUSIPCO 2019.
+- C. Harte, M. Sandler, M. Gasser, "Detecting Harmonic Change in Musical
+  Audio", ACM Workshop on Audio and Music Computing Multimedia, 2006.
 - D. Fitzgerald, "Harmonic/Percussive Separation Using Median Filtering",
   DAFx 2010; J. Driedger, M. Müller, S. Disch, "Extending Harmonic-Percussive
   Separation of Audio Signals", ISMIR 2014.
