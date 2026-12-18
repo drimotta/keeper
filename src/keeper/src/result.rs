@@ -110,3 +110,56 @@ pub enum Mode {
     /// Minor mode.
     Minor,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pitch_classes_use_sharp_spelling() {
+        let names: Vec<String> = [
+            PitchClass::C,
+            PitchClass::CSharp,
+            PitchClass::D,
+            PitchClass::DSharp,
+            PitchClass::E,
+            PitchClass::F,
+            PitchClass::FSharp,
+            PitchClass::G,
+            PitchClass::GSharp,
+            PitchClass::A,
+            PitchClass::ASharp,
+            PitchClass::B,
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+
+        assert_eq!(
+            names,
+            ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+        );
+    }
+
+    #[test]
+    fn keys_read_as_tonic_and_mode() {
+        let key = KeyEstimate {
+            tonic: PitchClass::FSharp,
+            mode: Mode::Minor,
+            confidence: 0.9,
+            alternative: None,
+        };
+        assert_eq!(key.to_string(), "F# minor");
+        assert_eq!(Mode::Major.to_string(), "major");
+    }
+
+    #[test]
+    fn tempos_read_with_one_decimal() {
+        let tempo = TempoEstimate {
+            bpm: 127.96,
+            confidence: 0.8,
+            alternative: None,
+        };
+        assert_eq!(tempo.to_string(), "128.0 BPM");
+    }
+}
