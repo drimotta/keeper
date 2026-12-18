@@ -7,6 +7,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 /// Runs the `keeper` binary built for this test with the given arguments.
+// A helper outside #[test] isn't covered by clippy's test exemption, but a
+// binary that can't start should fail the test loudly.
+#[allow(clippy::expect_used)]
 fn keeper(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_keeper"))
         .args(args)
