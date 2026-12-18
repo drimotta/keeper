@@ -3,6 +3,8 @@
 //! All types are `#[non_exhaustive]` so fields can be added as phases land
 //! without breaking host apps.
 
+use std::fmt;
+
 /// Complete analysis of one track.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -109,6 +111,52 @@ pub enum Mode {
     Major,
     /// Minor mode.
     Minor,
+}
+
+impl fmt::Display for TempoEstimate {
+    /// Formats as `"128.0 BPM"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.1} BPM", self.bpm)
+    }
+}
+
+impl fmt::Display for KeyEstimate {
+    /// Formats as `"F# minor"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.tonic, self.mode)
+    }
+}
+
+impl fmt::Display for PitchClass {
+    /// Sharp spelling throughout, until the host app states an enharmonic
+    /// preference (open question in docs/IMPLEMENTATION_PLAN.md §13).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::C => "C",
+            Self::CSharp => "C#",
+            Self::D => "D",
+            Self::DSharp => "D#",
+            Self::E => "E",
+            Self::F => "F",
+            Self::FSharp => "F#",
+            Self::G => "G",
+            Self::GSharp => "G#",
+            Self::A => "A",
+            Self::ASharp => "A#",
+            Self::B => "B",
+        };
+        f.write_str(name)
+    }
+}
+
+impl fmt::Display for Mode {
+    /// Lower-case mode name: `"major"` or `"minor"`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Major => "major",
+            Self::Minor => "minor",
+        })
+    }
 }
 
 #[cfg(test)]
