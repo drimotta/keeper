@@ -7,13 +7,18 @@ iOS**, using **signal processing only** (no trained models).
 
 ## Targets
 
-| Platform | Rust targets |
-|----------|--------------|
-| Linux    | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
-| macOS    | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
-| Windows  | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
-| Android  | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` |
-| iOS      | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` |
+| Platform | Rust targets | Minimum OS | Host interface |
+|----------|--------------|------------|----------------|
+| Linux    | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | glibc 2.31 | C ABI (`keeper-c`), or the Rust crate |
+| macOS    | `x86_64-apple-darwin`, `aarch64-apple-darwin` | macOS 12 | C ABI, the Rust crate, or the Swift package |
+| Windows  | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | Windows 10 | C ABI, or the Rust crate |
+| Android  | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` | Android 10 (API 29) | Kotlin AAR (`keeper-uniffi`) |
+| iOS      | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` | iOS 16 | Swift package (`keeper-uniffi`) |
+
+Names are rooted at `dev.drimotta.software` (author: software.drimotta.dev):
+Kotlin package `dev.drimotta.software.keeper`, Maven
+`dev.drimotta.software:keeper`, Swift module `Keeper`, C header `keeper.h`.
+The full table is in `docs/IMPLEMENTATION_PLAN.md` §3.5.
 
 **Pure-Rust rule.** Every dependency (library, CLI and dev) is pure Rust: no
 C/C++ sources, no `cc`/`cmake`/`bindgen` build scripts, no system libraries.
@@ -46,11 +51,13 @@ output.
 plain `Vec<f32>` plus a small row-major `Matrix` type, and add them only if
 profiling shows the need. This keeps the library light for the host app.
 
-## FFI crate (`keeper-uniffi`)
+## FFI crates
 
-| Crate    | Purpose                                                    | License |
-|----------|------------------------------------------------------------|---------|
-| `uniffi` | Generates Kotlin and Swift bindings from Rust annotations; pure Rust, including the `uniffi-bindgen` binary built from vendored sources | MPL-2.0 |
+| Crate        | Used by         | Purpose                                                    | License |
+|--------------|-----------------|------------------------------------------------------------|---------|
+| `uniffi`     | `keeper-uniffi` | Generates Kotlin and Swift bindings from Rust annotations; pure Rust, including the `uniffi-bindgen` binary built from vendored sources | MPL-2.0 |
+| `serde_json` | `keeper-c`      | JSON results and settings across the C ABI                 | MIT/Apache-2.0 |
+| `cbindgen`   | `keeper-c` (tool) | Generates `keeper.h`; run as a vendored command-line tool, not a build script, and its output is committed | MPL-2.0 |
 
 ## Kotlin and Swift toolchains (bindings only)
 

@@ -25,9 +25,10 @@ See [docs/ROADMAP.md](docs/ROADMAP.md) for the exit criteria of each phase.
 ## Repository layout
 
 ```
-src/keeper/        core library + test CLIs (keeper, keeper-eval)
-src/keeper-uniffi/    UniFFI layer exposing the core to Kotlin and Swift
-src/bindings/      Android library (AAR) and Swift package built on keeper-uniffi
+src/keeper/          core library + test CLIs (keeper, keeper-eval)
+src/keeper-uniffi/   UniFFI layer exposing the core to Kotlin and Swift
+src/keeper-c/        stable C ABI (keeper.h) for desktop hosts in any language
+src/bindings/        Android library (AAR) and Swift package built on keeper-uniffi
 docs/              roadmap and implementation plan
 ```
 
@@ -87,6 +88,40 @@ For formats Keeper can't decode, decode with `MediaCodec` or `AVFoundation`
 and push the samples through a `PcmSession`. The integration guide will be
 `docs/FFI.md`.
 
+Packages: Kotlin `dev.drimotta.software.keeper` (Maven
+`dev.drimotta.software:keeper`), Swift package and module `Keeper`.
+
+## Using it from any language on the desktop (planned C ABI)
+
+```c
+/* Analyses one file and prints the JSON result (schema: docs/OUTPUT_SCHEMA.md). */
+#include <stdio.h>
+#include "keeper.h"
+
+int main(void) {
+    KeeperAnalyzer *analyzer = NULL;
+    char *json = NULL, *error = NULL;
+
+    if (keeper_analyzer_new(NULL, &analyzer, &error) != KEEPER_OK) {
+        fprintf(stderr, "%s\n", error);
+        keeper_string_free(error);
+        return 1;
+    }
+    if (keeper_analyze_file(analyzer, "song.flac", NULL, &json, &error) == KEEPER_OK) {
+        puts(json);
+    } else {
+        fprintf(stderr, "%s\n", error);
+    }
+    keeper_string_free(json);
+    keeper_string_free(error);
+    keeper_analyzer_free(analyzer);
+    return 0;
+}
+```
+
+C#, Go, Python, Java and others call the same functions through their own
+FFI. The integration guide will be `docs/C_API.md`.
+
 ## Using the CLI (planned)
 
 ```bash
@@ -118,9 +153,16 @@ app and pass the samples to `analyze_samples`.
 
 ## Platforms
 
-Linux, macOS, Windows, Android and iOS. All dependencies are pure Rust, so
-building for a platform only needs its Rust target installed (plus the
-platform linker to produce binaries).
+| Platform | Minimum | Use it through |
+|----------|---------|----------------|
+| Android | Android 10 | Kotlin AAR |
+| iOS | iOS 16 | Swift package |
+| macOS | macOS 12 | C ABI, Swift package or Rust |
+| Windows | Windows 10 | C ABI or Rust |
+| Linux | glibc 2.31 | C ABI or Rust |
+
+All dependencies are pure Rust, so building for a platform only needs its
+Rust target installed (plus the platform linker to produce binaries).
 
 Keeper uses signal processing only: there are no trained models inside.
 

@@ -4,7 +4,8 @@ Keeper ingests a song from an audio file, analyses its waveform fully offline,
 and reports its **tempo** (BPM and beat positions) and **key** (later: scale
 and tuning). It is a library first, meant to be embedded in a host
 application, with a CLI for testing and evaluation. Kotlin (Android) and
-Swift (iOS) apps use it through a separate FFI layer.
+Swift (iOS) apps use it through a UniFFI layer; desktop hosts in any
+language use it through a stable C ABI.
 
 This document covers the *what* and *when*. The *how*, milestone by milestone
 and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
@@ -29,9 +30,10 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 7. **Five platforms, pure Rust.** Linux, macOS, Windows, Android and iOS.
    Every dependency is pure Rust, so cross-compiling needs nothing but Rust
    targets. Memory and speed budgets are set for phones, not just laptops.
-8. **The FFI is a layer, not a concern of the core.** Kotlin and Swift
-   bindings live in their own crate on top of the core's public API. The
-   analysis code never knows they exist.
+8. **The FFI is a layer, not a concern of the core.** The Kotlin/Swift
+   bindings (`keeper-uniffi`) and the C ABI (`keeper-c`) are separate crates
+   on top of the core's public API. The analysis code never knows they
+   exist.
 
 ## Phases at a glance
 
@@ -48,7 +50,7 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 measured.
 
 - Cargo workspace: the core crate (library + CLIs behind feature flags
-  `cli`, `serde`, `plots`) and, from phase 1, the FFI crate.
+  `cli`, `serde`, `plots`) and, from phase 1, the two FFI crates.
 - Vendored dependencies; `cargo build --offline` and `cargo test --offline`
   pass on an air-gapped machine.
 - Audio input: any symphonia-supported format → mono `f32` at 22,050 Hz,
@@ -82,7 +84,10 @@ metronome and one key.
 - `keeper-eval` running against local copies of public datasets.
 - FFI track: the `keeper-uniffi` crate (UniFFI), an Android AAR for Kotlin and
   a Swift package (XCFramework) for iOS and macOS, each with an idiomatic
-  async wrapper, cancellation and progress.
+  async wrapper, cancellation and progress; and the `keeper-c` crate, a
+  stable C ABI (`keeper.h`, JSON results) for desktop hosts in any language.
+- Minimum OS versions: Android 10, iOS 16, macOS 12, Windows 10, Linux with
+  glibc 2.31.
 
 **Exit criteria (initial targets, recalibrated once the baseline is
 measured):**
@@ -97,9 +102,11 @@ measured):**
 | Peak memory, 10-min track | — | < 100 MB |
 
 FFI exit criteria: sample apps on the Android emulator and the iOS simulator
-show BPM and key for a bundled file. Core, Kotlin and Swift give identical
-key, BPM and beat count on the shared fixtures. The budgets above hold on one
-physical Android phone and one iPhone.
+show BPM and key for a bundled file. A C smoke test passes on Linux, macOS
+and Windows. Core, Kotlin, Swift and C give identical key, BPM and beat count
+on the shared fixtures. The budgets above hold on the mid-range reference
+phones (a 2023–2024 mid-range Android phone, an iPhone SE 3rd generation or
+iPhone 12 class device).
 
 ## Phase 2 — Changing but quantized tempo and key
 
@@ -142,9 +149,9 @@ contested.
 - Source separation, transcription, or chord labelling as end-user features.
   Chords may appear internally as an intermediate step.
 - Any network access, cloud model, or trained model.
-- Bindings beyond Kotlin and Swift (C, C#, Python, …). Kotlin on the
-  desktop JVM waits on the desktop host language decision (open questions
-  in the plan).
+- Language-specific desktop bindings (C#, Python, Go packages, …). Desktop
+  languages call the C ABI through their own FFI; idiomatic wrappers can be
+  added later, each as its own project.
 - WebAssembly. Not a target, though nothing in the design rules it out.
 
 ## Risks
@@ -161,4 +168,5 @@ contested.
 | Dataset licensing | Datasets stay outside the repo and are used for internal evaluation only |
 | Offline Kotlin/Swift builds (Gradle plugins, JNA, simulator runtimes) | Local Maven mirror and pre-installed SDKs as part of the air-gap bundle; Gradle always runs `--offline` |
 | Result fields added in later phases break Kotlin/Swift consumers (their records are exhaustive) | The FFI crate and bindings are versioned separately from the core, with a changelog; UniFFI checksums catch library/binding mismatches |
+| Memory-safety bugs at the C boundary | `unsafe` confined to one module with documented invariants, misuse tests, a C smoke test under leak checkers; results cross as JSON, so the C surface stays small |
 | Release builds of the Android app stripping JNA or generated classes | Consumer R8/ProGuard rules shipped in the AAR, tested with R8 enabled |
