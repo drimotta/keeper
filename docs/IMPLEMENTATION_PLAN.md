@@ -258,7 +258,11 @@ the host app.
 /// Need: give the host application one object to configure once and reuse
 /// across many files, so per-call setup cost (FFT plans, filterbanks) is
 /// paid only once.
-pub struct Analyzer { /* config + cached FFT plans and filterbanks */ }
+///
+/// Cloning is cheap (the caches sit behind an `Arc`), so sessions and FFI
+/// objects can hold their own handle without borrowing.
+#[derive(Clone)]
+pub struct Analyzer { /* Arc<config + cached FFT plans and filterbanks> */ }
 
 impl Analyzer {
     /// Builds an analyzer, validating the configuration eagerly so that bad
@@ -291,6 +295,30 @@ impl Analyzer {
         input: Input<'_>,
         hooks: &mut dyn Hooks,
     ) -> Result<Analysis, KeeperError>;
+
+    /// Starts an incremental analysis fed with decoded PCM in chunks.
+    ///
+    /// Need: hosts that decode with a platform decoder (MediaCodec,
+    /// AVFoundation, Media Foundation) can stream samples in without holding
+    /// the whole track, which keeps memory low on phones. File decoding uses
+    /// the same path internally, so there is one pipeline, not two.
+    pub fn session(&self, sample_rate: u32, channels: u16) -> Result<Session, KeeperError>;
+}
+
+/// An analysis in progress, fed chunk by chunk. Owns its own `Analyzer`
+/// handle, so it has no lifetime and can be stored across FFI calls.
+pub struct Session { /* analyzer handle, resampler state, feature accumulators */ }
+
+impl Session {
+    /// Appends interleaved samples. Chunks may be any length; the result
+    /// does not depend on how the audio was split (tested in M9).
+    pub fn push(&mut self, interleaved: &[f32]) -> Result<(), KeeperError>;
+
+    /// Ends the input and runs the remaining stages (tempo, beats, key).
+    pub fn finish(self) -> Result<Analysis, KeeperError>;
+
+    /// Same as `finish`, with progress and cancellation hooks.
+    pub fn finish_with(self, hooks: &mut dyn Hooks) -> Result<Analysis, KeeperError>;
 }
 
 /// Lets the host app observe progress and cancel long analyses.
@@ -883,23 +911,30 @@ The default profile is picked in M10.
   two threads sharing one `Analyzer` (also asserts `Analyzer: Send + Sync`).
 - Cancellation: `Hooks::is_cancelled` returning `true` at the first poll
   gives `Err(Cancelled)` within one stage.
+- Sessions: pushing a fixture's PCM through `Analyzer::session` in chunks of
+  1, 1,000 and 100,000 frames gives the same `Analysis` as
+  `analyze_samples` (bit-identical on one platform). `finish` with no
+  samples pushed gives `TooShort`.
 - CLI (`tests/cli.rs`, running the built binary via `CARGO_BIN_EXE_keeper`):
   `keeper analyze fixture.wav --format json` emits valid JSON with
   `schema_version`. A non-existent file exits with code 1 and a readable
   message; bad flags exit with code 2.
 
 **Tasks**
-1. `Analyzer` orchestration with stage timings recorded in a `Diagnostics`
+1. `Session`: wire the streaming decode (M1) and chunked features (M4) into
+   it; `analyze_path`, `analyze_reader` and `analyze_samples` become thin
+   wrappers that feed a session.
+2. `Analyzer` orchestration with stage timings recorded in a `Diagnostics`
    struct, exposed as `Analysis::diagnostics` (useful for perf work and
    debugging; documented as unstable).
-2. CLI subcommands:
+3. CLI subcommands:
    - `keeper analyze <FILES…> [--format text|json] [--beats] [--sonify OUT.wav]`
      processes files in parallel with `std::thread::scope`, keeps going after
      a failed file, and exits with 1 if any file failed.
    - `keeper info <FILE>`: decode metadata only.
    - `keeper features <FILE> --plot DIR` (`plots` feature): writes PNGs of the
      spectrogram, onset envelope, tempo curve and chroma.
-3. `docs/OUTPUT_SCHEMA.md`: the JSON schema with an example, versioned.
+4. `docs/OUTPUT_SCHEMA.md`: the JSON schema with an example, versioned.
 
 **Done when:** tests pass, and `keeper analyze` on a handful of real songs
 gives output that a listener checks by ear.
