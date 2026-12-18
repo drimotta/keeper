@@ -39,7 +39,50 @@ pub struct UsageError(pub String);
 
 /// Parses the arguments that follow the program name.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageError> {
-    todo!("parse {:?}", args.into_iter().count())
+    let mut args = args.into_iter();
+    let Some(first) = args.next() else {
+        return Err(UsageError("missing command".into()));
+    };
+    // Commands and flags must be UTF-8; file names (parsed later) need not be.
+    let Some(first) = first.to_str() else {
+        return Err(UsageError(format!("unknown command {first:?}")));
+    };
+
+    match first {
+        "help" | "-h" | "--help" => Ok(Command::Help),
+        "-V" | "--version" => Ok(Command::Version),
+        "analyze" => parse_files(args).map(|files| Command::Analyze { files }),
+        other => Err(UsageError(format!("unknown command '{other}'"))),
+    }
+}
+
+/// Collects input files, rejecting options; `--` ends option parsing so
+/// files whose names start with `-` can still be given.
+fn parse_files(args: impl Iterator<Item = OsString>) -> Result<Vec<PathBuf>, UsageError> {
+    let mut files = Vec::new();
+    let mut options_ended = false;
+
+    for arg in args {
+        if !options_ended {
+            if arg == "--" {
+                options_ended = true;
+                continue;
+            }
+            // to_string_lossy: an option is only recognised by its leading
+            // dash, and a non-UTF-8 option is reported, not silently treated
+            // as a file.
+            let text = arg.to_string_lossy();
+            if text.starts_with('-') && text.len() > 1 {
+                return Err(UsageError(format!("unknown option '{text}'")));
+            }
+        }
+        files.push(PathBuf::from(arg));
+    }
+
+    if files.is_empty() {
+        return Err(UsageError("no input files given".into()));
+    }
+    Ok(files)
 }
 
 #[cfg(test)]
