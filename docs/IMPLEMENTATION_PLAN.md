@@ -273,6 +273,9 @@ pub struct Analysis {
     pub beats: Vec<Beat>,
     /// Estimated reference tuning (deviation from A440).
     pub tuning: Tuning,
+    /// Stage timings and intermediate statistics. Unstable: for debugging
+    /// and performance work, not for host-app logic.
+    pub diagnostics: Diagnostics,
 }
 
 /// A stretch of the track with one tempo and one key.
@@ -316,7 +319,7 @@ pub struct Tuning { pub a4_hz: f64, pub offset_cents: f64 }
 
 `Display` implementations give `"128.0 BPM"` and `"F# minor"`. With the
 `serde` feature, the JSON schema is documented in `docs/OUTPUT_SCHEMA.md`
-(written in M8) and versioned with a `schema_version` field emitted by the CLI.
+(written in M9) and versioned with a `schema_version` field emitted by the CLI.
 
 ### 4.3 Errors
 
@@ -436,4 +439,382 @@ cargo doc --offline --no-deps --all-features
 
 ## 7. Phase 0 — Foundations
 
-_(Milestones are detailed in the next sections.)_
+Every milestone uses the same template: **Goal**, **Tests first** (written
+and failing before any implementation), **Tasks**, **Done when**. Each
+milestone is one worktree/branch and several small commits.
+
+### M0 — Package skeleton and tooling
+
+**Goal:** a library + CLI package that builds, tests and lints offline.
+
+**Tests first**
+- `tests/api_surface.rs`: `keeper::Analyzer`, `AnalyzerConfig`, `Analysis`
+  and `KeeperError` are nameable from outside the crate. Stubs return
+  `Err(KeeperError::UnsupportedFormat)`.
+- `cargo test --no-default-features` compiles. This guards the rule that the
+  library never depends on CLI crates.
+
+**Tasks**
+1. Replace `src/main.rs` with `src/lib.rs` + `src/bin/keeper.rs`. Declare
+   `[[bin]] required-features = ["cli"]` and the feature table from
+   [§3.3](#33-feature-flags).
+2. Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to `lib.rs`.
+   `missing_docs` enforces the doc-comment convention mechanically.
+3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy` and
+   `rustfmt`), `rustfmt.toml` and `clippy.toml`.
+4. Vendor the initial dependencies and set up `.cargo/config.toml`
+   ([§6.1](#61-vendoring)).
+5. Add `scripts/ci.sh` ([§6.3](#63-ci-script)).
+6. Add a stub `KeeperError` and the result types with their doc comments.
+
+**Done when:** `scripts/ci.sh` passes with networking disabled.
+
+### M1 — Audio input
+
+**Goal:** any supported file (or reader, or raw PCM) → `AudioBuffer`
+(mono `f32` at 22,050 Hz).
+
+**Tests first** (`src/audio/*` unit tests + `tests/decode.rs`)
+- Decoding a 1 s, 44.1 kHz stereo WAV fixture gives 22,050 ± 1 samples
+  after resampling.
+- Format coverage: the same 2 s test tone in WAV (16-bit and 32-bit float),
+  FLAC, MP3, AAC/M4A, Ogg Vorbis and ALAC decodes. For lossy formats, the
+  dominant frequency is within ±1 Hz of 440 Hz and the duration within
+  ±50 ms. (Lossy encoders add encoder delay and padding; that tolerance is
+  intentional.)
+- Downmix: L = sine, R = −sine → near-silence (verifies averaging, not
+  summing a single channel). L = sine, R = silence → amplitude halved.
+- Resampling 48 kHz → 22,050 Hz keeps a 1 kHz tone at 1 kHz (FFT peak) and
+  attenuates a 15 kHz tone by ≥ 60 dB (anti-aliasing).
+- Garbage bytes → `Err(UnsupportedFormat)`. A truncated MP3 → `Ok` with a
+  shorter duration (decode what's there, warn via `log`) or `Err(Decode)`,
+  never a panic.
+- Edge cases: 0 samples → `TooShort`; all zeros → `Silent`; samples
+  containing NaN/±∞ → those samples are replaced with 0 and a warning is
+  logged; a file over `max_duration_s` → `TooLong`, detected from container
+  metadata when available, before decoding the whole file.
+
+**Tasks**
+1. `audio::decode`: symphonia probe → first audio track → packet loop →
+   `SampleBuffer<f32>`. Handle `DecodeError` per packet by skipping and
+   counting; give up only if more than 10% of packets fail.
+2. `audio::downmix`: mean of channels.
+3. `audio::resample`: `rubato` sinc resampler with a fixed, documented
+   quality preset. Skip it when the rate already matches.
+4. `audio::AudioBuffer { samples, sample_rate, original_rate, original_channels }`.
+5. Fixture script `scripts/make-fixtures.sh`, run once on a connected
+   machine. It generates tones with `testkit`, encodes them with
+   `ffmpeg`/`flac`/`lame`, and records SHA-256 sums in
+   `tests/fixtures/CHECKSUMS`. Keep each fixture under 100 KB.
+
+**Done when:** all format tests pass and `cargo run -- info <file>` prints
+the duration, original rate and channel count.
+
+### M2 — Testkit (synthetic ground truth)
+
+**Goal:** deterministic synthetic audio with exact ground truth. This is the
+backbone of unit tests and of the synthetic evaluation suite.
+
+**Tests first**
+- A click track at 120 BPM for 10 s has clicks at exactly `k × 0.5 s`
+  (sample-accurate).
+- `tones::note(A4, tuning = 0)` has its FFT peak at 440 Hz;
+  with `tuning = +30 cents`, at 440 × 2^(30/1200) ≈ 447.7 Hz.
+- The same seed gives bit-identical output across runs.
+- `song::Scenario::constant(bpm, key)` returns audio plus a `GroundTruth`
+  whose beat list and key match the parameters.
+
+**Tasks**
+1. A small in-house PCG32 RNG instead of the `rand` crate, so output stays
+   stable across crate updates and platforms.
+2. `clicks`: decaying noise bursts or sine bursts; accents on downbeats;
+   swing ratio; timing jitter (ms, seeded).
+3. `tones`: additive synthesis (harmonics with 1/n amplitudes), ADSR
+   envelope, tuning offset in cents.
+4. Drum voices: synthetic kick (pitch-swept sine), snare (noise + tone),
+   hi-hat (high-passed noise).
+5. `song::Scenario`: drums + chord progression (I–IV–V–I in major,
+   i–iv–V–i in minor) + bass line + optional melody from the key's scale;
+   configurable BPM, key, tuning, duration, SNR (added noise), and
+   `changes: Vec<Change>` (tempo/key changes at given bars) for phase 2.
+6. `GroundTruth { beats, downbeats, segments }`, serialisable for eval
+   reports.
+
+**Done when:** `keeper-eval render --scenario … --out x.wav` writes a file
+that sounds right when listened to (a manual check, recorded in the PR).
+
+### M3 — Evaluation metrics
+
+**Goal:** trusted metrics before any algorithm exists.
+
+**Tests first** (hand-computed reference values)
+- `tempo_acc1(est = 123, ref = 120)` → true (2.5% < 4%);
+  `tempo_acc1(130, 120)` → false; `tempo_acc2(60.5, 120)` → true (half);
+  `tempo_acc2(40, 120)` → true (third).
+- Beat F-measure: identical lists → 1.0; all estimates shifted by 60 ms →
+  1.0; shifted by 80 ms → 0.0; half of the beats missing → P = 1,
+  R = 0.5, F ≈ 0.667. Beats in the first 5 s are ignored, following the
+  mir_eval convention, and this is configurable.
+- MIREX key: C major vs C major → 1.0; G major vs C major (estimate a fifth
+  above) → 0.5; A minor vs C major → 0.3; C minor vs C major → 0.2;
+  F# major vs C major → 0.0. Note that mir_eval by default credits only a
+  fifth *above* the reference. Match that, with a flag for descending
+  fifths.
+- Aggregation: mean and a 95% bootstrap CI (seeded) over a list of
+  per-track scores.
+
+**Tasks:** `eval::metrics` (pure functions), `eval::report` (per-track rows +
+summary, serialisable to JSON and Markdown).
+
+**Done when:** all hand-computed cases pass. If Python and `mir_eval` are
+available on any machine, a one-off cross-check on 20 random cases is noted
+in the PR (optional).
+
+## 8. Phase 1 — Constant tempo and key
+
+### M4 — DSP core
+
+**Goal:** the transforms everything else is built on.
+
+**Tests first**
+- `window::hann(n)` is symmetric/periodic as documented, and its sum
+  matches the analytic value.
+- STFT of a 1 kHz sine: the peak bin is `round(1000 × n_fft / sr)` in every
+  frame. Energy (Parseval, with the window correction) is within 1%.
+- `FrameClock`: `frame_to_time(time_to_frame(t)) ≈ t` within half a hop.
+  With centred frames, frame 0 is at t = 0.
+- Mel filterbank: each filter has unit area (Slaney normalisation), centre
+  frequencies increase monotonically, and a 1 kHz tone's energy lands in the
+  expected band.
+- HPSS on a "sustained 440 Hz tone + clicks every 0.5 s" mix: the harmonic
+  output keeps ≥ 90% of the tone's energy and ≤ 10% of the clicks', and
+  vice versa.
+- CQT at 36 bins/octave from C2 (65.41 Hz): an A4 tone peaks at the bin for
+  A4. A tone 1/3 semitone sharp peaks one bin higher. The CQT of a linear
+  sum equals the sum of the CQTs (linearity).
+- `dsp::filters::median` matches a naive implementation (property test on
+  random input).
+
+**Tasks**
+1. `Matrix<f32>` (row-major, frame-first), with row/column iterators.
+2. `stft(samples, n_fft = 2048, hop = 256, window = Hann, centre = true)`
+   using a cached `realfft` plan. Return magnitudes; keep phase only behind a
+   flag (phase 3 needs it for complex-domain onsets).
+3. `mel(spec, n_mels = 128, fmin = 30, fmax = 11_000)`.
+4. `hpss(spec, kernel_time = 31, kernel_freq = 31, power = 2.0)` with soft
+   Wiener masks (Fitzgerald 2010; Driedger et al. 2014 for the margin
+   variant).
+5. `cqt`: Brown–Puckette spectral-kernel method. Precompute a sparse kernel
+   (threshold 0.0054) once per configuration and cache it in the `Analyzer`.
+   Defaults: `fmin = C2`, 6 octaves, 36 bins/octave, hop 512. The lowest bin
+   needs a window of ≈ 17,400 samples at 22,050 Hz, hence an FFT size of
+   32,768. If profiling shows this is slow, switch to octave-wise
+   decimation (Schörkhuber & Klapuri 2010).
+6. Log compression helper `log1p(γ · x)` with γ documented per use.
+
+**Done when:** all tests pass and a criterion benchmark records STFT/CQT
+throughput for a 4-minute signal.
+
+### M5 — Onset envelope
+
+**Goal:** a per-frame signal peaking at note and drum onsets.
+
+**Tests first**
+- Click track at 120 BPM: the envelope's local maxima align with clicks
+  within ±1 frame (±11.6 ms) for ≥ 98% of clicks.
+- A steady sine (no onsets after the first) gives a near-zero envelope after
+  the first 100 ms.
+- Gain invariance: scaling the input by 0.1 changes the normalised envelope
+  by < 1e-3 (max abs).
+- The envelope length equals the STFT frame count.
+
+**Tasks**
+1. Spectral flux on the log-mel of the *percussive* component: frame-to-frame
+   difference (lag 1), half-wave rectified, summed over bands.
+2. Remove slow trends with a moving-average subtraction (window ≈ 0.5 s),
+   then rectify again.
+3. Normalise to unit standard deviation (not max, so one loud hit doesn't
+   flatten the rest).
+4. Plot hook (`plots` feature): spectrogram + envelope PNG for debugging.
+
+**Done when:** tests pass and plots of three synthetic scenarios look right
+in a manual check.
+
+### M6 — Global tempo estimate
+
+**Goal:** a single BPM with confidence and a runner-up.
+
+**Tests first**
+- Synthetic click tracks from 60 to 200 BPM in steps of 7 BPM: estimate
+  within ±1% (Acc1 at 1%, stricter than the 4% eval standard).
+- Synthetic songs (drums + harmony) at 70, 95, 128, 174 BPM: Acc1 at 4%.
+  At 174 BPM, the runner-up is 87 BPM. This is the octave-ambiguity
+  contract.
+- Swing (ratio 2:1) at 100 BPM → 100 BPM, not 150 or 300.
+- Jitter of ±15 ms per beat doesn't move the estimate by more than 1%.
+- Pure noise or a steady drone → confidence < 0.3.
+
+**Tasks**
+1. Autocorrelation of the onset envelope over lags
+   `[60·fps/max_bpm, 60·fps/min_bpm]` (fps ≈ 86.13).
+2. Harmonic enhancement: score(lag) = ACF(lag) + ½·ACF(2·lag) + ⅓·ACF(3·lag),
+   favouring the beat level over sub-beats.
+3. Multiply by a log-Gaussian prior centred on `prior_center_bpm` with width
+   `prior_octave_width` (in octaves).
+4. Peak picking with parabolic interpolation for sub-frame lag precision.
+   Convert to BPM.
+5. Runner-up: the best peak whose BPM isn't within 4% of the winner.
+   Confidence: the ratio of the winner's score to (winner + runner-up),
+   rescaled to [0, 1]. Calibrated later in M10.
+6. Keep the full scored curve available to the beat tracker and to debug
+   plots.
+
+**Done when:** synthetic tests pass. The real-data baseline comes in M10.
+
+### M7 — Beat tracking (dynamic programming)
+
+**Goal:** beat times consistent with the global tempo (Ellis 2007).
+
+**Tests first**
+- Click tracks: beat F-measure ≥ 0.99, with every estimate within ±1 frame.
+- Synthetic songs: F-measure ≥ 0.95.
+- A song with an 8 s drum-less intro (pads only) still gives beats once the
+  drums enter, with F ≥ 0.9 after the intro.
+- Changing `tightness` from 100 to 400 doesn't change the click-track
+  results. This checks the DP isn't fragile.
+- `seq::dp` is unit-tested on its own with a toy scoring function.
+
+**Tasks**
+1. `seq::dp`: generic "best chain of events" DP:
+   `score[t] = local[t] + max_{τ ∈ window(t)} (score[τ] + transition(t − τ))`,
+   with back-pointers.
+2. `tempo::beats`: local = onset envelope; transition =
+   `−tightness · (ln((t − τ) / period))²`; window = `[t − 2·period, t − period/2]`.
+3. Backtrack from the highest-scoring frame in the last period. Trim beats
+   with weak local onset strength at the start and end (threshold relative
+   to the median).
+4. Refine the BPM as 60 / median inter-beat interval. Report it if it's
+   within 2% of the global estimate, otherwise keep the global estimate and
+   log a warning.
+
+**Done when:** tests pass, and beats are written as a click overlay WAV by
+`keeper analyze --sonify out.wav` for listening checks.
+
+### M8 — Tuning, chroma and global key
+
+**Goal:** tonic + mode with confidence and a runner-up.
+
+**Tests first**
+- Tuning: synthetic songs with offsets of −45, −20, 0, +20, +45 cents →
+  estimate within ±3 cents. Offsets near ±50 cents are ambiguous by
+  definition: assert only that the key result is a semitone-consistent
+  answer.
+- Chroma of a C major triad: the C, E and G bins hold the top three values.
+- All 24 keys: synthetic I–IV–V–I / i–iv–V–i songs → correct key (24/24),
+  including with +30 cents of tuning offset and 10 dB SNR noise.
+- Transposition invariance: the same song transposed by n semitones moves
+  the tonic by n.
+- Drums-only input → confidence < 0.3.
+
+**Tasks**
+1. `features::tuning`: STFT peak picking with parabolic interpolation →
+   deviation from the nearest 12-EDO pitch in cents → magnitude-weighted
+   *circular* mean. Circular because −49 and +49 cents are close, not far
+   apart.
+2. Retune by shifting the CQT `fmin` by the estimated offset (the CQT is
+   recomputed; this is cheap compared with decoding).
+3. `features::chroma`: CQT of the harmonic component → log compression →
+   fold 3 bins/semitone onto 12 pitch classes, weighting the centre bin →
+   L2-normalise per frame.
+4. `key::profiles`: Krumhansl–Kessler, Temperley and Albrecht–Shanahan
+   major/minor profiles as `const [f32; 12]`. Transcribe them from the
+   source papers ([§14](#14-references)) and cite the table in the doc
+   comment. For reference, the Krumhansl–Kessler major profile is
+   `[6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88]`.
+5. `key::global`: energy-weighted mean chroma → Pearson correlation with the
+   24 rotated profiles → best and runner-up. Confidence comes from the
+   correlation margin.
+6. Enharmonic spelling follows a fixed, documented table (e.g. F# major,
+   E♭ minor) until the host app states a preference.
+
+**Done when:** all synthetic key tests pass for all three profile families.
+The default profile is picked in M10.
+
+### M9 — Analyzer facade and CLI v1
+
+**Goal:** the public API works end to end, and the CLI exercises it.
+
+**Tests first**
+- `tests/analyze.rs`: `Analyzer::analyze_path` on a synthetic fixture gives
+  one segment with correct BPM (±1%) and key, and beats with F ≥ 0.95.
+- `analyze_samples` and `analyze_path` give identical results on the same
+  audio.
+- Determinism: two runs give bit-identical `Analysis`, and so do runs on
+  two threads sharing one `Analyzer` (also asserts `Analyzer: Send + Sync`).
+- Cancellation: `Hooks::is_cancelled` returning `true` at the first poll
+  gives `Err(Cancelled)` within one stage.
+- CLI (`tests/cli.rs`, running the built binary via `CARGO_BIN_EXE_keeper`):
+  `keeper analyze fixture.wav --format json` emits valid JSON with
+  `schema_version`. A non-existent file exits with code 1 and a readable
+  message; bad flags exit with code 2.
+
+**Tasks**
+1. `Analyzer` orchestration with stage timings recorded in a `Diagnostics`
+   struct, exposed as `Analysis::diagnostics` (useful for perf work and
+   debugging; documented as unstable).
+2. CLI subcommands:
+   - `keeper analyze <FILES…> [--format text|json] [--beats] [--sonify OUT.wav]`
+     processes files in parallel with `std::thread::scope`, keeps going after
+     a failed file, and exits with 1 if any file failed.
+   - `keeper info <FILE>`: decode metadata only.
+   - `keeper features <FILE> --plot DIR` (`plots` feature): writes PNGs of the
+     spectrogram, onset envelope, tempo curve and chroma.
+3. `docs/OUTPUT_SCHEMA.md`: the JSON schema with an example, versioned.
+
+**Done when:** tests pass, and `keeper analyze` on a handful of real songs
+gives output that a listener checks by ear.
+
+### M10 — Real-data baseline and calibration
+
+**Goal:** know where we stand on real music, then fix the defaults.
+
+**Datasets** (obtained on a connected machine, copied in, never committed;
+used for internal evaluation only):
+
+| Dataset | Annotations | Used for |
+|---------|-------------|----------|
+| GTZAN | Tempo (Percival & Tzanetakis), key (Kraft et al.), beats (Marchand & Peeters) | Tempo, key, beats; genre spread |
+| GiantSteps Tempo / Key | Per-track `.bpm` / `.key` | EDM tempo and key |
+| Ballroom | Tempo + beats | Tempo and beats, dance styles |
+| SMC_MIREX | Beats | Hard beat cases (preview of phase 3) |
+
+Layout: `$KEEPER_DATASETS/<name>/{audio/, annotations/}`. Loaders in
+`eval::datasets` handle the formats "one value per file", "one beat time per
+line" and an optional `manifest.csv` (`audio_path,bpm,key,beats_path`), so
+in-house sets need no new code.
+
+**Tests first**
+- Loader tests on tiny fake dataset trees in `tests/fixtures/datasets/`
+  (annotations only, with silent 1 s WAVs).
+- `keeper-eval` refuses to run if the dev and test splits overlap.
+
+**Tasks**
+1. `keeper-eval dataset <name> [--split dev|test] [--out report.json]` and
+   `keeper-eval synthetic --suite phase1`.
+2. Fixed, seeded dev/test splits (70/30) per dataset, stored as track lists
+   in `tests/baselines/splits/`.
+3. Tune the parameters that matter (tempo prior centre and width, HPSS
+   kernels, key profile, chroma compression γ) on **dev only**, by a small
+   grid search. Report the final numbers on **test** once.
+4. Calibrate confidence so that, on dev, confidence ≥ 0.8 is correct at
+   least 90% of the time. Fit a monotone mapping (isotonic regression or
+   piecewise-linear) and commit it as constants.
+5. Commit `tests/baselines/phase1.json`.
+   `keeper-eval --baseline … --fail-on-regression 1.0` fails if any metric
+   drops by more than 1 point. Wire this into `scripts/ci.sh` behind
+   `KEEPER_DATASETS` being set.
+6. Record results, per-genre breakdowns and the 20 worst tracks per metric
+   (with listening notes) in `docs/EVAL_RESULTS.md`.
+
+**Done when:** the phase 1 exit criteria in ROADMAP.md are met, or are
+consciously renegotiated, with the reasons recorded in `EVAL_RESULTS.md`.
