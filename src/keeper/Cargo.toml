@@ -1,0 +1,11 @@
+[package]
+name = "keeper"
+description = "Offline tempo (BPM, beats) and key detection from audio files"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

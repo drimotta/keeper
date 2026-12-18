@@ -1,6 +1,23 @@
-[package]
-name = "keeper"
+# Virtual workspace: one crate per concern, all code under src/.
+# See docs/IMPLEMENTATION_PLAN.md §3.1 (layout) and §3.5 (names).
+[workspace]
+resolver = "3"
+members = ["src/keeper"]
+
+# Shared metadata, inherited by every member with `field.workspace = true`.
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+authors = ["software.drimotta.dev"]
+license-file = "LICENSE"
+# Nothing from this repository is published (privacy rule in AGENTS.md).
+publish = false
 
-[dependencies]
+# Shared lints. `unsafe_code` is not set here because the future FFI crates
+# need `unsafe`; the core forbids it in its own lib.rs instead.
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
