@@ -1852,34 +1852,33 @@ Answered so far (2026-12-18):
 - Phase 3: signal processing only, no trained models.
 - Mobile host languages: Kotlin on Android, Swift on iOS, through a separate
   FFI crate ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-uniffi)).
+- Desktop hosts: language-agnostic, through a stable C ABI
+  ([§4.6](#46-c-abi-for-desktop-hosts-keeper-c)).
+- OS baselines: mid-range phones, which gives Android 10 and iOS 16
+  ([§6.4](#64-cross-platform-builds-and-tests)).
+- Names: project keeper, author software.drimotta.dev, reverse-DNS root
+  `dev.drimotta.software` ([§3.5](#35-names-and-identifiers)).
 
-1. **Desktop host language.** On Linux, macOS and Windows, is the host app
-   Rust (uses the core crate directly), Kotlin on the JVM (needs desktop
-   native libraries packaged in a JAR), Swift on macOS (already covered by
-   the XCFramework's macOS slice), or something else?
-2. **Mobile baselines.** Minimum Android API level and minimum iOS version?
-   They decide which platform decoders and Swift concurrency features the
-   wrappers may use.
-3. **Naming and distribution.** Kotlin package and Swift module names, and
-   how the host app consumes the AAR and the Swift package (local path,
-   internal Maven repository, git submodule)?
-4. **Toolchain.** What is the host app's Rust version? This crate's MSRV
-   must not exceed it.
-5. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
+1. **Distribution.** How do host apps get the AAR, the Swift package and the
+   desktop archives: a local path, an internal Maven repository and git
+   server, or release archives copied by hand?
+2. **Toolchain.** If any host uses the core crate directly from Rust, what
+   is its Rust version? The crate's MSRV must not exceed it.
+3. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
    right? For half-time genres (DnB, trap), should 87 or 174 be the primary
    answer?
-6. **Phase 1 output.** Does the host app need beat positions in phase 1, or
+4. **Phase 1 output.** Does the host app need beat positions in phase 1, or
    only BPM and key? Does it need enharmonic spelling rules (F# vs G♭) or
    modes beyond major/minor (Dorian, Mixolydian) before phase 3?
-7. **Phase 2 granularity.** Minimum segment length that's useful to the host
+5. **Phase 2 granularity.** Minimum segment length that's useful to the host
    app (seconds, bars)?
-8. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
+6. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
    archive?
-9. **Datasets.** Which datasets can legally be copied into the air-gapped
+7. **Datasets.** Which datasets can legally be copied into the air-gapped
    environment? Is there an in-house catalogue that could be annotated?
-10. **Latency and resources.** Are the laptop and phone budgets in §12
-    right, and is 100 MB peak memory acceptable on the lowest-end phone you
-    support? Will streaming/incremental analysis ever be needed?
+8. **Latency and resources.** Are the laptop and phone budgets in §12
+   right, and is 100 MB peak memory acceptable on the oldest supported
+   phones? Will streaming/incremental analysis ever be needed?
 
 ## 14. References
 
