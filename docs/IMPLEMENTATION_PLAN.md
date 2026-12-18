@@ -889,6 +889,29 @@ done
 | Android | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` (emulator) |
 | iOS | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` (simulator on Intel Macs) |
 
+**Minimum OS versions.** Mobile baselines target mid-range phones still in
+common use; desktop baselines are the oldest versions still widely
+supported.
+
+| Platform | Minimum | Where it is set |
+|----------|---------|-----------------|
+| Android | Android 10 (API 29); `targetSdk`/`compileSdk` = latest stable at build time | Gradle `minSdk = 29`, `cargo ndk --platform 29` |
+| iOS | iOS 16 (iPhone 8 and later) | `IPHONEOS_DEPLOYMENT_TARGET=16.0`, Swift package `platforms: [.iOS(.v16)]` |
+| macOS | macOS 12 | `MACOSX_DEPLOYMENT_TARGET=12.0`, Swift package `.macOS(.v12)` |
+| Windows | Windows 10 and 11 | Rust's own baseline for the MSVC targets |
+| Linux | glibc 2.31 (e.g. Ubuntu 20.04, Debian 11) | Release builds run in a container or sysroot with glibc 2.31 |
+
+Android 10 and iOS 16 cover the mid-range phones of the last several years.
+Both have everything the wrappers use: `MediaCodec` and coroutines on
+Android; `AVAudioFile`, Swift concurrency and `AsyncStream` on iOS.
+
+**Reference devices.** The "mid-range phone" budgets in
+[§12](#12-performance-robustness-and-error-handling) are measured on a
+2023–2024 mid-range Android phone (Samsung Galaxy A54/A55 or Pixel 7a
+class) and an iPhone SE (3rd generation) or iPhone 12 class device. The
+oldest supported devices (an Android 10 phone from 2019, an iPhone 8) must
+run correctly, but the budgets don't apply to them.
+
 **Air-gapped toolchain bundle**, prepared on a connected machine:
 - `rust-std` for every target above, installed through `rustup` and copied
   over (or with the standalone installers). The `rust-toolchain.toml`
@@ -909,8 +932,9 @@ done
    Windows; the library tests (`--no-default-features --features testkit`)
    on an Android emulator and an iOS simulator through `cargo-dinghy`; the
    Kotlin and Swift binding tests and the C smoke test (F2–F5).
-3. Before each release: the benchmark suite on one physical mid-range
-   Android phone and one iPhone, recorded in `docs/EVAL_RESULTS.md`.
+3. Before each release: the benchmark suite on the two reference devices
+   below, and a correctness run on an Android 10 emulator and an iOS 16
+   simulator (the minimum versions), recorded in `docs/EVAL_RESULTS.md`.
 
 **Cross-platform consistency.** FFT crates pick SIMD code paths per CPU (AVX
 on x86_64, NEON on ARM), so floats differ in the last bits between
@@ -1446,7 +1470,7 @@ and key for a bundled file on the simulator.
   and the C ABI give identical categorical results (key, BPM rounded to 0.1, beat
   count) and beat times within 1 ms. Each language writes a canonical JSON
   that is compared with a committed expected file.
-- On one physical Android phone and one iPhone: the performance and memory
+- On the reference Android phone and iPhone: the performance and memory
   budgets of §12 and the size budget of §6.4, recorded in
   `docs/EVAL_RESULTS.md`.
 
@@ -1774,8 +1798,9 @@ work). The following commits make them pass one at a time.
 ## 12. Performance, robustness and error handling
 
 **Performance budget** (4-minute track, single thread; measured by
-criterion and by `Diagnostics` timings). The phone column is a first guess
-to confirm on real devices ([§6.4](#64-cross-platform-builds-and-tests)):
+criterion and by `Diagnostics` timings). The phone column is a first guess,
+to be confirmed on the reference devices of
+[§6.4](#64-cross-platform-builds-and-tests):
 
 | Stage | Developer laptop | Mid-range phone |
 |-------|------------------|-----------------|
