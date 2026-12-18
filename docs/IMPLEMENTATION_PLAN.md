@@ -77,18 +77,48 @@ shape every milestone.
 
 ## 3. Architecture
 
-### 3.1 Package layout
+### 3.1 Workspace layout
 
-A single Cargo package that is a library first. The binaries are
-feature-gated, so a host app depending on `keeper` with
-`default-features = false` compiles none of the CLI dependencies.
+A Cargo **virtual workspace** with one crate per concern. Following the
+workspace convention, all code lives under `src/`:
 
 ```
 keeper/
-├── Cargo.toml
+├── Cargo.toml                  # [workspace] only: members, shared profiles, lints
 ├── rust-toolchain.toml
 ├── .cargo/config.toml          # vendored source replacement, offline
 ├── vendor/                     # cargo vendor output (committed or provided out-of-band, see §6)
+├── scripts/                    # ci.sh, targets.txt, build-android.sh, build-apple.sh, make-fixtures.sh
+├── src/
+│   ├── keeper/                 # core library + test CLIs (this section, below)
+│   ├── keeper-ffi/             # UniFFI layer for Kotlin and Swift (§4.5)
+│   └── bindings/
+│       ├── android/            # Gradle library module → AAR (Kotlin)
+│       └── apple/              # Swift package wrapping an XCFramework
+└── docs/
+```
+
+| Crate / project | Kind | Depends on | Consumers |
+|-----------------|------|------------|-----------|
+| `keeper` | Rust library + feature-gated bins | vendored crates only | Rust hosts, `keeper-ffi`, the CLIs |
+| `keeper-ffi` | Rust `cdylib` + `staticlib` | `keeper` public API, `uniffi` | `bindings/android`, `bindings/apple` |
+| `bindings/android` | Gradle Android library | `libkeeper_ffi.so` per ABI + generated Kotlin | Kotlin host app |
+| `bindings/apple` | Swift package | XCFramework + generated Swift | Swift host app |
+
+The core never knows the FFI exists. The FFI crate never reaches past the
+core's public API, so anything it needs that is missing is added to that
+public API first (with its own tests).
+
+### 3.1.1 Core crate layout
+
+The core is a library first. The binaries are feature-gated, so a Rust host
+depending on `keeper` with `default-features = false` compiles none of the
+CLI dependencies. Module paths elsewhere in this plan (such as `src/audio/`
+or `tests/`) are relative to `src/keeper/`.
+
+```
+src/keeper/
+├── Cargo.toml
 ├── src/
 │   ├── lib.rs                  # public API re-exports only
 │   ├── analyzer.rs             # Analyzer facade: orchestrates the pipeline
@@ -145,9 +175,9 @@ keeper/
 ├── tests/                      # integration tests (public API only)
 │   ├── fixtures/               # tiny committed audio files (< 100 KB each)
 │   └── *.rs
-├── benches/
-└── docs/
+└── benches/
 ```
+
 
 ### 3.2 Module dependency rules
 
@@ -165,8 +195,17 @@ testkit ──▶ (nothing internal)
 audio, dsp, seq ──▶ (nothing internal except error)
 ```
 
+Across crates:
+
+```
+bindings/* ──▶ keeper-ffi (generated code only)
+keeper-ffi ──▶ keeper public API
+keeper     ──▶ (never keeper-ffi or bindings)
+```
+
 Why: `seq` and `dsp` stay reusable and trivially unit-testable; `tempo` and
-`key` never touch files; the host app sees only the facade.
+`key` never touch files; the host app sees only the facade; and changes to
+the Kotlin/Swift surface can never leak into the analysis code.
 
 ### 3.3 Feature flags
 
@@ -525,9 +564,12 @@ milestone is one worktree/branch and several small commits.
   library never depends on CLI crates.
 
 **Tasks**
-1. Replace `src/main.rs` with `src/lib.rs` + `src/bin/keeper.rs`. Declare
+1. Turn the repository into the virtual workspace of
+   [§3.1](#31-workspace-layout): move the scaffold to `src/keeper/`, replace
+   `src/main.rs` with `src/lib.rs` + `src/bin/keeper.rs`, declare
    `[[bin]] required-features = ["cli"]` and the feature table from
-   [§3.3](#33-feature-flags).
+   [§3.3](#33-feature-flags). Shared lints and release profiles live in the
+   workspace `Cargo.toml`. `src/keeper-ffi/` is created later, in F1.
 2. Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to `lib.rs`.
    `missing_docs` enforces the doc-comment convention mechanically.
 3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy`,
