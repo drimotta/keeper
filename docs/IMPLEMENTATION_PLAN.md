@@ -9,11 +9,11 @@ Contents:
 1. [Conventions](#1-conventions)
 2. [Glossary](#2-glossary)
 3. [Architecture](#3-architecture)
-4. [Public API](#4-public-api)
+4. [Public API](#4-public-api) (including the Kotlin/Swift FFI layer, §4.5)
 5. [Internal data representation](#5-internal-data-representation)
 6. [Dependencies and air-gap procedure](#6-dependencies-and-air-gap-procedure)
 7. [Phase 0 milestones](#7-phase-0--foundations)
-8. [Phase 1 milestones](#8-phase-1--constant-tempo-and-key)
+8. [Phase 1 milestones](#8-phase-1--constant-tempo-and-key) (including the FFI track, F1–F4)
 9. [Phase 2 milestones](#9-phase-2--changing-but-quantized-tempo-and-key)
 10. [Phase 3 milestones](#10-phase-3--free-timing-and-microtonal-music)
 11. [Testing strategy](#11-testing-strategy)
@@ -441,6 +441,176 @@ Key knobs:
 | `key.profile` | `Profile::Temperley` | Key template family (chosen by eval) |
 | `segmentation` | `Segmentation::Global` | Phase 2: `Quantized { … }`; phase 3: `Free { … }` |
 
+### 4.5 FFI layer for Kotlin and Swift (`keeper-ffi`)
+
+The Android and iOS host apps are written in Kotlin and Swift. They use
+Keeper through `keeper-ffi`, a separate crate on top of the core's public
+API (see [§3.1](#31-workspace-layout)).
+
+**Tool: UniFFI** (Mozilla), used in proc-macro mode (no UDL file).
+- It generates idiomatic Kotlin and Swift from one set of Rust
+  annotations. Rust objects become reference-counted classes, `Result`
+  errors become Kotlin exceptions and Swift `throws`, and traits can be
+  implemented on the Kotlin/Swift side (used for progress callbacks).
+- It is pure Rust. The `uniffi-bindgen` generator is a small binary in the
+  FFI crate, built from vendored sources, so it works offline.
+- Alternatives rejected: a hand-written C ABI with JNI and Swift wrappers
+  (three layers of hand-written `unsafe` glue to keep in sync), or
+  `jni-rs` + `swift-bridge` (two unrelated tools for one surface).
+- Trade-off: UniFFI's Kotlin code uses JNA at runtime. JNA is a Java library
+  with its own native part, shipped as an AAR. It is a Kotlin-side
+  dependency, outside the Rust pure-Rust rule, and must be mirrored for
+  offline Gradle builds ([§6.4](#64-cross-platform-builds-and-tests)).
+
+**Separate types, not annotated core types.** The FFI crate defines its own
+records (`AnalysisResult`, `SegmentInfo`, …) and converts from the core types
+in one module, `convert.rs`. This keeps `uniffi` out of the core, lets the
+Kotlin/Swift surface be versioned on its own, and avoids a clash with the
+core's `#[non_exhaustive]` types, which Kotlin and Swift records can't
+express.
+
+```rust
+/// Analyses audio for Kotlin and Swift hosts by wrapping `keeper::Analyzer`.
+///
+/// Need: give mobile apps one long-lived, thread-safe object. UniFFI turns it
+/// into a Kotlin class and a Swift class backed by an `Arc`.
+#[derive(uniffi::Object)]
+pub struct KeeperAnalyzer { inner: keeper::Analyzer }
+
+#[uniffi::export]
+impl KeeperAnalyzer {
+    /// Creates an analyzer. `None` uses the defaults validated by keeper-eval.
+    #[uniffi::constructor]
+    pub fn new(settings: Option<AnalyzerSettings>) -> Result<Arc<Self>, KeeperFfiError>;
+
+    /// Analyses a file the app can open by path (app sandbox, cache dir,
+    /// a file URL's path on iOS).
+    pub fn analyze_file(
+        &self,
+        path: String,
+        control: Option<Arc<AnalysisControl>>,
+    ) -> Result<AnalysisResult, KeeperFfiError>;
+
+    /// Analyses encoded audio held in memory, e.g. read from an Android
+    /// content URI that has no file path.
+    pub fn analyze_bytes(
+        &self,
+        bytes: Vec<u8>,
+        format_hint: Option<String>,
+        control: Option<Arc<AnalysisControl>>,
+    ) -> Result<AnalysisResult, KeeperFfiError>;
+
+    /// Starts a push session for PCM decoded by the platform (MediaCodec,
+    /// AVFoundation), for formats symphonia can't read.
+    pub fn start_session(
+        &self,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<Arc<PcmSession>, KeeperFfiError>;
+}
+
+/// Push-style analysis of PCM decoded by the host app.
+#[derive(uniffi::Object)]
+pub struct PcmSession {
+    // Mutex<Option<…>>: UniFFI objects are shared and only get `&self`, but
+    // `keeper::Session::finish` consumes the session. Taking it out of the
+    // Option makes a second `finish` return an error instead of panicking.
+    inner: Mutex<Option<keeper::Session>>,
+}
+
+#[uniffi::export]
+impl PcmSession {
+    /// Appends interleaved samples. Recommended chunk: 0.5–1 s of audio,
+    /// because each call copies the chunk across the boundary.
+    pub fn push(&self, interleaved: Vec<f32>) -> Result<(), KeeperFfiError>;
+
+    /// Ends the input and returns the analysis. Callable once.
+    pub fn finish(&self, control: Option<Arc<AnalysisControl>>)
+        -> Result<AnalysisResult, KeeperFfiError>;
+}
+
+/// Cancellation and progress for one analysis, usable from any thread.
+#[derive(uniffi::Object)]
+pub struct AnalysisControl {
+    // An atomic flag the host sets, rather than a Kotlin/Swift callback the
+    // core polls: polling a foreign callback would cross the FFI boundary
+    // thousands of times per analysis.
+    cancelled: AtomicBool,
+    observer: Option<Arc<dyn ProgressObserver>>,
+}
+
+#[uniffi::export]
+impl AnalysisControl {
+    /// Creates a control, optionally with a progress observer.
+    #[uniffi::constructor]
+    pub fn new(observer: Option<Arc<dyn ProgressObserver>>) -> Arc<Self>;
+
+    /// Requests cancellation. The running analysis stops within about
+    /// 100 ms and fails with `KeeperFfiError::Cancelled`.
+    pub fn cancel(&self);
+}
+
+/// Implemented in Kotlin or Swift to receive progress updates.
+#[uniffi::export(with_foreign)]
+pub trait ProgressObserver: Send + Sync {
+    /// Called from the analysis thread, throttled to at most 10 calls per
+    /// second so the UI isn't flooded.
+    fn on_progress(&self, stage: AnalysisStage, fraction: f32);
+}
+```
+
+The records mirror [§4.2](#42-result-types): `AnalysisResult`, `SegmentInfo`,
+`TempoInfo`, `KeyInfo`, `BeatInfo`, `TuningInfo`, `AnalyzerSettings`, with
+enums `PitchClass`, `KeyMode` and `AnalysisStage`. Phase 3 adds a
+`KeyMode::Other { tonic_hz, degrees_cents }` variant. `KeeperFfiError` is a
+flat enum mirroring `KeeperError`, plus `Internal { message }` for anything
+unexpected, including a caught panic.
+
+**Design rules**
+- **Synchronous functions only.** Analysis is CPU-bound, and UniFFI's async
+  support would run it on whatever thread polls the future. The wrappers in
+  `bindings/` add the platform idiom: a Kotlin `suspend fun` that runs on
+  `Dispatchers.Default` and turns coroutine cancellation into
+  `AnalysisControl.cancel()`, and a Swift `async throws` function that runs
+  in a detached task and does the same for `Task` cancellation.
+- **Plain data across the boundary.** Results are small (a few thousand
+  beats at most), so copying them is fine. Audio crosses as files, bytes or
+  PCM chunks, never as one huge PCM buffer.
+- **No hand-written `unsafe`.** The UniFFI macros generate `unsafe` code, so
+  `forbid(unsafe_code)` can't be used here. Instead a test greps the crate
+  for `unsafe` outside generated code.
+- **Panics never cross the boundary.** The `keeper-ffi` release profiles
+  keep `panic = "unwind"`. UniFFI catches panics at the boundary, and they
+  surface as `KeeperFfiError::Internal`. The core is panic-free by design
+  anyway ([§12](#12-performance-robustness-and-error-handling)).
+- **Logging.** `set_log_sink(sink: Arc<dyn LogSink>, level: LogLevel)`
+  forwards `log` records to a Kotlin/Swift implementation, which the
+  bindings route to Logcat and `os_log`. It can be called once per process.
+- **Versioning.** Kotlin and Swift records are exhaustive, so adding a field
+  breaks binding consumers even though it doesn't break Rust consumers. The
+  FFI crate and bindings carry their own version and changelog. UniFFI's
+  load-time checksums catch a mismatch between the native library and the
+  generated code.
+- **Crate types:** `["lib", "cdylib", "staticlib"]`. Android loads the
+  `cdylib` (`libkeeper_ffi.so`). Apple platforms link the `staticlib`
+  through an XCFramework, which avoids embedding and signing a dynamic
+  library. `lib` is for Rust tests and `uniffi-bindgen`.
+
+**Packaging**
+
+| | Android | iOS (and macOS) |
+|-|---------|-----------------|
+| Build | `scripts/build-android.sh`: `cargo ndk` for `arm64-v8a`, `armeabi-v7a`, `x86_64` → `jniLibs/` | `scripts/build-apple.sh`: `cargo build` per target, `lipo` the simulator slices and the macOS slices |
+| Bindings | `uniffi-bindgen generate --library … --language kotlin` | `uniffi-bindgen generate --library … --language swift` (Swift file, C header, module map) |
+| Artifact | Gradle Android library → AAR | `xcodebuild -create-xcframework` → `KeeperFFI.xcframework` inside a Swift package (`binaryTarget` + Swift wrapper target) |
+| Platform notes | Shared libraries must be 16 KB page-aligned for Android 15+ devices (link with `-Wl,-z,max-page-size=16384` or use NDK r28+), checked with `llvm-readelf`. Ship consumer R8/ProGuard rules that keep JNA and the generated classes, otherwise release builds crash at load time. | The macOS slice lets a Swift host on macOS use the same package. Swift wrappers declare `Sendable` where UniFFI objects are thread-safe, with the reason documented. |
+
+Generated Kotlin/Swift code is a build output: it is not committed and is
+regenerated by the build scripts, so it can't drift from the Rust side.
+Kotlin on desktop (JVM) would need the `.so`/`.dylib`/`.dll` packaged in a
+JAR. That's not planned until the desktop host language is known
+([§13](#13-open-questions)).
+
 ## 5. Internal data representation
 
 - **Samples:** mono `Vec<f32>` at 22,050 Hz, peak-normalised to ±1. This rate
@@ -554,12 +724,17 @@ done
   These are linkers, not dependencies: the pure-Rust rule still holds.
 - `cargo-ndk` and `cargo-dinghy`, built from vendored sources, for running
   tests on Android emulators and iOS simulators.
+- For the bindings ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-ffi)):
+  a JDK, the Kotlin compiler, Gradle with a local Maven mirror (Android
+  Gradle Plugin, Kotlin, coroutines, JNA), Android emulator system images,
+  and the iOS simulator runtimes in Xcode.
 
 **Test levels:**
 1. Every commit: `cargo check` for all targets (in `ci.sh`, any host).
 2. Every merge to `main`: the full test suite natively on Linux, macOS and
    Windows; the library tests (`--no-default-features --features testkit`)
-   on an Android emulator and an iOS simulator through `cargo-dinghy`.
+   on an Android emulator and an iOS simulator through `cargo-dinghy`; the
+   Kotlin and Swift binding tests (F2–F4).
 3. Before each release: the benchmark suite on one physical mid-range
    Android phone and one iPhone, recorded in `docs/EVAL_RESULTS.md`.
 
@@ -984,6 +1159,128 @@ in-house sets need no new code.
 **Done when:** the phase 1 exit criteria in ROADMAP.md are met, or are
 consciously renegotiated, with the reasons recorded in `EVAL_RESULTS.md`.
 
+### FFI track (F1–F4)
+
+The FFI work starts once the M9 facade is stable and runs alongside M10.
+F2 and F3 are independent of each other and can run in parallel. F4 closes
+phase 1. From then on, **every milestone that adds a public result field
+also updates `keeper-ffi` and the binding tests**. That is part of its
+"done when".
+
+#### F1 — `keeper-ffi` crate
+
+**Goal:** the complete Rust side of the FFI, tested without Kotlin or Swift.
+
+**Tests first**
+- Conversions: every field of a fully populated core `Analysis` arrives in
+  `AnalysisResult` with the same value. Each enum mapping is exhaustive: a
+  test matches every core variant, so a new variant fails to compile until
+  it is mapped.
+- Errors: every `KeeperError` variant maps to the expected `KeeperFfiError`.
+- Calling the exported Rust functions directly on a fixture gives the same
+  result as the core `Analyzer`.
+- `PcmSession`: `finish` twice → error, not panic; `push` after `finish` →
+  error; pushing in chunks gives the same result as `analyze_bytes` on the
+  same audio.
+- `AnalysisControl::cancel` before or during analysis → `Cancelled` within
+  100 ms.
+- Progress: the observer receives non-decreasing fractions, at most 10 calls
+  per second.
+- The grep test: no hand-written `unsafe` in `src/keeper-ffi/src/`.
+
+**Tasks**
+1. `src/keeper-ffi/` with `lib.rs` (exports), `records.rs`, `convert.rs`,
+   `error.rs`, `control.rs`, `log.rs`, and `src/bin/uniffi-bindgen.rs`.
+2. Add `keeper-ffi` to the workspace with
+   `crate-type = ["lib", "cdylib", "staticlib"]`. Add a `release-mobile`
+   profile (`lto = "fat"`, `codegen-units = 1`, `strip = true`,
+   `panic = "unwind"`) and measure `opt-level = 3` against `"s"` for speed
+   and size before picking one.
+3. Extend `scripts/ci.sh`: `cargo check -p keeper-ffi` for every mobile
+   target, and generate both bindings once to catch generator errors.
+
+**Done when:** tests pass, and `cargo check -p keeper-ffi` passes for all
+Android and iOS targets.
+
+#### F2 — Kotlin bindings (Android)
+
+**Goal:** an AAR that a Kotlin app adds to analyse audio in a few lines.
+
+**Tests first**
+- JVM smoke test (fast, runs on the Linux/macOS machine): a UniFFI
+  foreign-language test in Kotlin against the host-built `cdylib`, covering
+  `analyze_file`, the session path, cancellation, and errors surfacing as
+  exceptions.
+- Android instrumented tests (`androidTest`, on the emulator):
+  - analyse a fixture bundled as an asset, through `analyze_bytes`;
+  - decode an AAC fixture with `MediaCodec` and feed it through
+    `PcmSession`;
+  - cancel the coroutine mid-analysis → `CancellationException`, and the
+    native work stops;
+  - the release build with R8 enabled still loads the library.
+- The 16 KB alignment check on every `.so`.
+
+**Tasks**
+1. `scripts/build-android.sh` (cargo-ndk + bindgen).
+2. Gradle library module in `src/bindings/android/`: generated Kotlin, the
+   JNA AAR dependency, consumer R8 rules.
+3. Kotlin wrapper: `suspend fun analyze(file | bytes | pcmFlow)`, progress as
+   a `Flow<Progress>`, KDoc on every public symbol.
+4. Offline Gradle: mirror the Android Gradle Plugin, Kotlin, coroutines and
+   JNA artefacts into a local Maven repository and build with `--offline`.
+
+**Done when:** a minimal sample app (kept in `src/bindings/android/sample/`)
+shows BPM and key for a bundled file on the emulator.
+
+#### F3 — Swift bindings (iOS, macOS)
+
+**Goal:** a Swift package that a Swift app adds to analyse audio in a few
+lines.
+
+**Tests first**
+- macOS smoke test: a UniFFI foreign-language test in Swift, with the same
+  coverage as F2's JVM test.
+- XCTest in the Swift package, on the iOS simulator
+  (`xcodebuild test -destination 'platform=iOS Simulator,…'`):
+  - a fixture file URL through `analyze_file`; the same file read into
+    `Data` through `analyze_bytes`;
+  - decode an AAC fixture with `AVAudioFile` and feed it through
+    `PcmSession`;
+  - cancel the `Task` mid-analysis → `CancellationError`, and the native work
+    stops.
+
+**Tasks**
+1. `scripts/build-apple.sh` (per-target builds, `lipo`, bindgen,
+   `xcodebuild -create-xcframework`).
+2. Swift package in `src/bindings/apple/`: `binaryTarget` for the
+   XCFramework, a target with the generated Swift and a hand-written wrapper.
+3. Swift wrapper: `func analyze(_:) async throws -> AnalysisResult`,
+   progress as an `AsyncStream`, DocC comments on every public symbol.
+
+**Done when:** a minimal sample app (`src/bindings/apple/Sample/`) shows BPM
+and key for a bundled file on the simulator.
+
+#### F4 — Cross-language contract and release checks
+
+**Tests first**
+- Parity: the same three fixtures analysed through the core, Kotlin and
+  Swift give identical categorical results (key, BPM rounded to 0.1, beat
+  count) and beat times within 1 ms. Each language writes a canonical JSON
+  that is compared with a committed expected file.
+- On one physical Android phone and one iPhone: the performance and memory
+  budgets of §12 and the size budget of §6.4, recorded in
+  `docs/EVAL_RESULTS.md`.
+
+**Tasks**
+1. Add the binding tests to the merge-to-`main` checks
+   ([§6.4](#64-cross-platform-builds-and-tests)).
+2. `docs/FFI.md`: an integration guide for app developers (adding the AAR or
+   Swift package, threading, cancellation, errors, supported formats and
+   the PCM path for the rest).
+
+**Done when:** parity passes on emulator and simulator, and the budgets are
+met on real devices or consciously renegotiated.
+
 ## 9. Phase 2 — Changing but quantized tempo and key
 
 Phase 2 keeps all phase 1 features and adds sequence models on top.
@@ -1218,6 +1515,8 @@ usual test-first flow. The order below is a suggestion.
 | Integration | `tests/*.rs` | Public API and CLI only, on committed fixtures | Every `cargo test` |
 | Synthetic eval | `keeper-eval synthetic` | Hundreds of seeded scenarios, aggregate metrics | `scripts/ci.sh` |
 | Real-data eval | `keeper-eval dataset` | Public + in-house datasets vs committed baselines | `scripts/ci.sh` when `KEEPER_DATASETS` is set; before every merge to `main` |
+| FFI (Rust side) | `src/keeper-ffi/` unit tests | Conversions, error mapping, session and cancellation behaviour | Every `cargo test` |
+| Bindings | Kotlin (JVM + Android emulator), Swift (macOS + iOS simulator) | The public Kotlin/Swift API, platform decoders feeding `PcmSession`, cross-language parity | Every merge to `main` |
 | Benchmarks | `benches/` (criterion) | Per-stage throughput | On demand; before merging perf-sensitive changes |
 
 **Invariants worth property-testing**
@@ -1302,28 +1601,36 @@ Answered so far (2026-12-18):
 - Targets: Linux, macOS, Windows, Android and iOS. Pure-Rust dependencies
   only.
 - Phase 3: signal processing only, no trained models.
+- Mobile host languages: Kotlin on Android, Swift on iOS, through a separate
+  FFI crate ([§4.5](#45-ffi-layer-for-kotlin-and-swift-keeper-ffi)).
 
-1. **Host app language.** Is the host app Rust on every platform, or are the
-   Android/iOS layers Kotlin/Swift? In the second case a binding crate
-   (UniFFI, or a C ABI) is needed. It would live next to this crate, not in
-   it.
-2. **Toolchain.** What is the host app's Rust version? This crate's MSRV
+1. **Desktop host language.** On Linux, macOS and Windows, is the host app
+   Rust (uses the core crate directly), Kotlin on the JVM (needs desktop
+   native libraries packaged in a JAR), Swift on macOS (already covered by
+   the XCFramework's macOS slice), or something else?
+2. **Mobile baselines.** Minimum Android API level and minimum iOS version?
+   They decide which platform decoders and Swift concurrency features the
+   wrappers may use.
+3. **Naming and distribution.** Kotlin package and Swift module names, and
+   how the host app consumes the AAR and the Swift package (local path,
+   internal Maven repository, git submodule)?
+4. **Toolchain.** What is the host app's Rust version? This crate's MSRV
    must not exceed it.
-3. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
+5. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
    right? For half-time genres (DnB, trap), should 87 or 174 be the primary
    answer?
-4. **Phase 1 output.** Does the host app need beat positions in phase 1, or
+6. **Phase 1 output.** Does the host app need beat positions in phase 1, or
    only BPM and key? Does it need enharmonic spelling rules (F# vs G♭) or
    modes beyond major/minor (Dorian, Mixolydian) before phase 3?
-5. **Phase 2 granularity.** Minimum segment length that's useful to the host
+7. **Phase 2 granularity.** Minimum segment length that's useful to the host
    app (seconds, bars)?
-6. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
+8. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
    archive?
-7. **Datasets.** Which datasets can legally be copied into the air-gapped
+9. **Datasets.** Which datasets can legally be copied into the air-gapped
    environment? Is there an in-house catalogue that could be annotated?
-8. **Latency and resources.** Are the laptop and phone budgets in §12
-   right, and is 100 MB peak memory acceptable on the lowest-end phone you
-   support? Will streaming/incremental analysis ever be needed?
+10. **Latency and resources.** Are the laptop and phone budgets in §12
+    right, and is 100 MB peak memory acceptable on the lowest-end phone you
+    support? Will streaming/incremental analysis ever be needed?
 
 ## 14. References
 
