@@ -818,3 +818,357 @@ in-house sets need no new code.
 
 **Done when:** the phase 1 exit criteria in ROADMAP.md are met, or are
 consciously renegotiated, with the reasons recorded in `EVAL_RESULTS.md`.
+
+## 9. Phase 2 — Changing but quantized tempo and key
+
+Phase 2 keeps all phase 1 features and adds sequence models on top.
+`AnalyzerConfig::segmentation = Segmentation::Quantized { … }` turns it on.
+`Global` stays the default until phase 2 meets its exit criteria.
+
+### M11 — Generic HMM / Viterbi (`seq::viterbi`)
+
+**Goal:** one well-tested decoder reused by tempo, beats and key.
+
+**Tests first**
+- A textbook 2-state example (the classic "weather" HMM) gives the
+  hand-computed best path and log-probability.
+- A degenerate HMM (one state; deterministic transitions) gives the obvious
+  path.
+- Log-space stability: 100,000 frames with probabilities around 1e-5 give no
+  underflow (no −∞ or NaN in the result).
+- Sparse and dense transition representations give identical paths on random
+  small HMMs (property test).
+
+**Tasks**
+1. A `Transitions` trait with dense and sparse (CSR-style, per-state
+   predecessor lists) implementations. Bar-pointer models (M13) need sparse.
+2. A log-space Viterbi with back-pointers stored as `u32`. Memory is
+   T × S × 4 bytes; document it, and add a checkpointed variant only if M13
+   needs it.
+3. An emission provider trait (`fn log_emission(&self, t, s) -> f32`), so
+   emissions can be computed on the fly instead of materialised.
+4. Forward–backward posteriors, used for confidence values in M12 and M14.
+
+### M12 — Tempo segmentation
+
+**Goal:** piecewise-constant tempo with change points.
+
+**Tests first**
+- A synthetic song at 100 BPM for 32 bars, then 140 BPM: one boundary within
+  ±2 beats of the true change, with both segments' BPM within 1%.
+- A constant-tempo song gives exactly one segment. This is the
+  no-false-alarm contract, checked on the whole phase 1 synthetic suite.
+- Four changes, including a ×2 change (90 → 180): all found, with no octave
+  confusion inside a segment.
+- Segments shorter than `min_segment_beats` (default 8) are merged.
+
+**Tasks**
+1. `features::tempogram`: windowed autocorrelation of the onset envelope
+   (window ≈ 8 s, hop ≈ 0.5 s) with the same harmonic enhancement as M6.
+2. HMM states: a log-spaced BPM grid over `[min_bpm, max_bpm]` with 0.5%
+   spacing (≈ 240 states). Emissions: the tempogram column, softmax-normalised
+   with temperature β. Transitions: stay with probability 1 − ε, jump to
+   neighbouring states (±1–2) for slight drift, and jump anywhere uniformly
+   with a small probability for real changes.
+3. Turn the path into segments, merge short ones, then refine each segment's
+   BPM with the M6 estimator restricted to that segment.
+4. Run the M7 beat tracker per segment, with continuity across boundaries.
+
+### M13 — Joint beat / tempo / downbeat model (bar pointer)
+
+**Goal:** beats, downbeats and meter from one model. This replaces the
+segment-wise M7 tracker when it outperforms it.
+
+**Tests first**
+- Synthetic 4/4 and 3/4 songs with accented downbeats: meter detected
+  correctly, downbeat F ≥ 0.9.
+- Beat F-measure on the M12 tempo-change suite ≥ that of M12 + M7.
+- The state-space size for the defaults is asserted (≈ 3,000 states per beat
+  × beats per bar), so accidental blow-ups fail the test.
+
+**Tasks**
+1. State = (beat period in frames, position within the bar). Use the
+   efficient state space of Krebs, Böck & Widmer 2015: each tempo has
+   exactly as many position states as its period length.
+2. Transitions: position advances by 1 frame; at a beat boundary, the period
+   may change to a neighbouring one with a small probability.
+3. Observations: the onset envelope for beat positions, plus a low-frequency
+   and harmonic-change feature for downbeats.
+4. Run for 3 and 4 beats per bar and keep the higher likelihood. Report it
+   as `Segment::meter`.
+5. Note: downbeat accuracy without a learned activation function will be
+   modest. Track it, but don't gate phase 2 on it.
+
+### M14 — Key segmentation
+
+**Goal:** key segments with modulations.
+
+**Tests first**
+- Synthetic C major for 16 bars, then D major: boundary within ±2 bars,
+  both keys correct.
+- Relative-key move (C major → A minor) is detected when it lasts ≥ 8 bars,
+  and *not* detected for a single borrowed chord.
+- A constant-key song gives one segment across the whole phase 1 suite.
+
+**Tasks**
+1. Beat-synchronous chroma: the median of the M8 chroma frames between
+   consecutive beats.
+2. HMM with 24 key states. Emissions: softmax(β · correlation with the
+   rotated profile) over a short sliding context (≈ 4 beats). Transitions:
+   stay with high probability (≈ 1 − 1e-3 per beat); otherwise move with
+   probability decaying with distance on the circle of fifths, with
+   relative keys treated as neighbours.
+3. Merge segments shorter than `min_key_segment_beats` (default 16).
+4. Optional sub-milestone: a small chord-recognition stage (24 triads +
+   no-chord), with the key HMM taking chords as observations. Do it only if
+   M14 misses its target with chroma alone.
+
+### M15 — Segment integration and evaluation
+
+**Tests first**
+- Combining tempo segments [0–30, 30–60] with key segments [0–45, 45–60]
+  gives [0–30, 30–45, 45–60] with the correct attribute in each.
+- Segment metrics on hand-built cases: boundary F-measure (hit if within
+  ±2 beats, or ±1 s when beats are absent) and frame-wise tempo/key accuracy
+  (10 ms frames, tempo within 4%).
+
+**Tasks**
+1. Merge tempo and key boundaries into `Analysis::segments`.
+2. `keeper-eval synthetic --suite phase2`: 200 seeded scenarios with 0–4
+   changes of each kind.
+3. An in-house annotated set of 30–50 real tracks with tempo or key changes
+   (live recordings with a click, classical with modulations, prog rock).
+   Annotate in Sonic Visualiser (offline) and import its CSV through the
+   manifest format.
+4. Phase 1 regression gate: constant-tempo metrics must not drop by more
+   than 1 point with `Quantized` enabled. When that holds, make `Quantized`
+   the default.
+
+## 10. Phase 3 — Free timing and microtonal music
+
+Phase 3 is research. Each milestone starts with a short design note in
+`docs/research/` (hypothesis, method, success metric), then follows the
+usual test-first flow. The order below is a suggestion.
+
+### M16 — Robust onset detection
+
+- **Why:** rubato and unaccompanied material has soft attacks that spectral
+  flux misses.
+- **Tests first:** synthetic legato violin-like notes (slow attack,
+  vibrato ±30 cents): onset recall ≥ 0.85 within ±50 ms, with vibrato
+  producing ≤ 1 false onset per 10 s.
+- **Tasks:** SuperFlux (maximum filter across frequency before differencing,
+  which suppresses vibrato); a complex-domain detection function (needs STFT
+  phase from M4); a learned-free fusion (weighted sum with weights picked on
+  dev); keep the M5 detector as the default until the new one wins on the
+  phase 1 suite.
+
+### M17 — Continuous tempo
+
+- **Output:** `Analysis::tempo_curve: Vec<(f64, f64)>` (time, BPM), plus
+  segments derived by thresholding the curve's slope. The `#[non_exhaustive]`
+  types allow adding this without breaking changes.
+- **Tests first:** synthetic accelerando 80 → 120 BPM over 30 s, and a
+  ritardando: curve error ≤ 3% RMS; beat F ≥ 0.85. Expressive timing with
+  ±40 ms jitter: beat F ≥ 0.8.
+- **Tasks:** a bar-pointer model that allows period changes at every beat,
+  with a smoothness penalty (M13 with different transitions); alternatively a
+  particle filter over (phase, period) if the state space becomes too large.
+  Evaluate on SMC_MIREX and the in-house set.
+
+### M18 — ML decision gate (beat activation)
+
+- **Decision criterion,** written down before work starts: if the M16 and M17
+  beat F-measure on the SMC dev split stays below an agreed threshold
+  (proposal: 0.5), propose the embedded model to the product owner. This
+  needs explicit approval ([§13](#13-open-questions)).
+- **If approved:** train a small temporal convolutional network (≈ 100 k
+  parameters, Davies & Böck 2019 style) on beat datasets whose licenses allow
+  it, on a separate machine. Export to ONNX, embed with `include_bytes!`,
+  and run with `tract-onnx` behind the `ml` feature. Its output (beat
+  activation per frame) replaces the onset envelope as the observation in
+  M13/M17, so the decoder is unchanged.
+- **Tests:** inference output matches reference values exported at training
+  time to 1e-4; determinism across runs; model size and inference time
+  asserted. A model card goes in `docs/MODEL_CARD.md`.
+
+### M19 — High-resolution pitch analysis
+
+- **Tests first:** a synthetic 24-EDO scale (50-cent steps) and a just
+  intonation major scale: every scale degree recovered within ±5 cents. A
+  12-EDO song gives a 12-peak histogram with peaks within ±3 cents of 12-EDO
+  once tuning is corrected.
+- **Tasks:** a CQT at 120 bins/octave (10 cents) with parabolic peak
+  interpolation; a pitch-class histogram with 1,200 bins (1 cent), folded
+  modulo the octave and weighted by salience; for monophonic material, a pYIN
+  f0 tracker (Mauch & Dixon 2014) feeding the same histogram.
+
+### M20 — Scale and tonic inference
+
+- **Result type:**
+  `Scale { tonic_hz: f64, degrees_cents: Vec<f64>, nearest_system: Option<(SystemId, f64 /* residual cents */)> }`,
+  exposed through `Mode::Other(Scale)`.
+- **Tests first:** synthetic recordings in 12-, 19-, 24- and 31-EDO, just
+  intonation, and a maqam with neutral seconds (≈ 150 cents): correct nearest
+  system; tonic correct when a drone is present. Real 12-EDO pop songs
+  must still come out as `Major`/`Minor`. That's the "don't break phase 1"
+  contract.
+- **Tasks:** peak picking on the circularly smoothed histogram (kernel
+  ≈ 10–15 cents); tonic detection from a sustained low drone, the most stable
+  pitch, and the final note (Gulati et al. 2014 for raga tonic); a library of
+  named tuning systems as cents arrays, matched by circular minimum-cost
+  assignment; fall back to 12-EDO major/minor whenever the 12-EDO residual is
+  below a threshold.
+
+### M21 — Tuning drift
+
+- **Why:** unaccompanied singers and some instruments drift tens of cents
+  over a performance, which smears the histogram.
+- **Tests first:** a synthetic song drifting linearly by +40 cents over 3
+  minutes: drift curve error ≤ 5 cents; scale degrees after compensation
+  within ±5 cents.
+- **Tasks:** windowed tuning estimation (≈ 10 s windows, 50% overlap),
+  smoothed with a small HMM or spline. Compensate before building the M19
+  histogram. Expose it as `Analysis::tuning_curve`.
+
+## 11. Testing strategy
+
+| Layer | Where | What | When it runs |
+|-------|-------|------|--------------|
+| Unit | `#[cfg(test)]` in each module | Single functions, hand-computed values | Every `cargo test` |
+| Property | Unit tests with `proptest` | Invariants (below) | Every `cargo test` |
+| Integration | `tests/*.rs` | Public API and CLI only, on committed fixtures | Every `cargo test` |
+| Synthetic eval | `keeper-eval synthetic` | Hundreds of seeded scenarios, aggregate metrics | `scripts/ci.sh` |
+| Real-data eval | `keeper-eval dataset` | Public + in-house datasets vs committed baselines | `scripts/ci.sh` when `KEEPER_DATASETS` is set; before every merge to `main` |
+| Benchmarks | `benches/` (criterion) | Per-stage throughput | On demand; before merging perf-sensitive changes |
+
+**Invariants worth property-testing**
+- Gain invariance: scaling the input by any factor in [1e-3, 1] gives the same
+  tempo and key.
+- Sample-rate invariance: the same synthetic song rendered at 22.05, 44.1 and
+  48 kHz gives the same BPM (±0.5%) and key.
+- Time-shift invariance: prepending up to 2 s of silence shifts every beat by
+  exactly that amount (±1 frame) and leaves BPM and key unchanged.
+- Transposition equivariance (key): transposing by n semitones rotates the
+  tonic by n.
+- Robustness: any `Vec<f32>` (including NaN, ±∞, denormals, DC, a single
+  sample) and any `Vec<u8>` given to the decoder produce `Ok` or `Err`,
+  never a panic.
+
+**Determinism.** Analysis is deterministic for a given build: no
+time-seeded randomness, no unordered hash-map iteration feeding results, and
+no thread-count-dependent reductions. A test asserts bit-identical output
+across runs and threads. Results across *platforms* may differ in the last
+float bits, so cross-platform comparisons use tolerances.
+
+**Golden files.** Intermediate features (onset envelope, chroma) for three
+fixtures are stored as small JSON files with tolerances, and regenerated
+only with `KEEPER_BLESS=1 cargo test`. A regenerated golden file must be
+in its own commit with an explanation.
+
+**Test-first in practice.** Each milestone's first commit adds its failing
+tests (marked `#[ignore]` only if they would break the build of other
+work). The following commits make them pass one at a time.
+
+## 12. Performance, robustness and error handling
+
+**Performance budget** (4-minute track, single thread, developer laptop;
+measured by criterion and by `Diagnostics` timings):
+
+| Stage | Budget |
+|-------|--------|
+| Decode + resample | 400 ms |
+| STFT + HPSS | 400 ms |
+| Onset + tempo + beats | 200 ms |
+| CQT + tuning + chroma + key | 600 ms |
+| **Total phase 1** | **< 2 s** |
+| Phase 2 additions (HMMs) | < 1.5 s |
+
+**Robustness**
+- Sanitise input: non-finite samples → 0 with a `warn!`.
+- Silence detection: RMS below −60 dBFS over the whole track → `Silent`.
+- Minimum duration: 6 s for tempo (≥ 6 beats at 60 BPM). Shorter tracks
+  get a key (if ≥ 2 s) and `TempoEstimate` with confidence 0. Below 2 s →
+  `TooShort`.
+- `max_duration_s` guards memory. It's checked from container metadata when
+  available, otherwise during decoding.
+- Errors are values (`KeeperError`). `unwrap`/`expect` are banned outside
+  tests by `clippy::unwrap_used` and `clippy::expect_used`, except where an
+  invariant is proven and documented in a comment.
+
+**Library etiquette**
+- No global state, no thread pools created by the library, no `println!`;
+  diagnostics go through `log` at `debug`/`trace`.
+- `Analyzer` is `Send + Sync`; caches are immutable after construction.
+- Public types are `#[non_exhaustive]` and gain fields as phases land.
+  Removing or renaming fields requires a major version bump.
+
+## 13. Open questions
+
+Please answer these before or during the relevant milestones; each one
+changes the plan.
+
+1. **Formats.** Is symphonia's set (WAV, FLAC, MP3, AAC/M4A, Vorbis, ALAC)
+   enough, or are Opus, WMA or others required? Those bring in a statically
+   linked FFmpeg (C toolchain on the air-gapped machine).
+2. **Host app targets.** Which OSes and architectures will the host app
+   run on (desktop only, mobile, WebAssembly)? This affects FFmpeg, `tract`
+   and the performance budget.
+3. **Toolchain.** What is the host app's Rust version? This crate's MSRV
+   must not exceed it.
+4. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
+   right? For half-time genres (DnB, trap), should 87 or 174 be the primary
+   answer?
+5. **Phase 1 output.** Does the host app need beat positions in phase 1, or
+   only BPM and key? Does it need enharmonic spelling rules (F# vs G♭) or
+   modes beyond major/minor (Dorian, Mixolydian) before phase 3?
+6. **Phase 2 granularity.** Minimum segment length that's useful to the host
+   app (seconds, bars)?
+7. **ML in phase 3.** Is a small self-trained model embedded in the binary
+   acceptable under "no external model", or is DSP-only a hard requirement?
+8. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
+   archive?
+9. **Datasets.** Which datasets can legally be copied into the air-gapped
+   environment? Is there an in-house catalogue that could be annotated?
+10. **Latency and resources.** Is the < 2 s budget right? Memory ceiling?
+    Will streaming/incremental analysis ever be needed?
+
+## 14. References
+
+- D. P. W. Ellis, "Beat Tracking by Dynamic Programming", *J. New Music
+  Research*, 2007.
+- J. P. Bello et al., "A Tutorial on Onset Detection in Music Signals", *IEEE
+  TSAP*, 2005.
+- S. Böck, G. Widmer, "Maximum Filter Vibrato Suppression for Onset
+  Detection" (SuperFlux), DAFx 2013.
+- P. Grosche, M. Müller, "Extracting Predominant Local Pulse Information from
+  Music Recordings" (tempogram, PLP), *IEEE TASLP*, 2011.
+- N. Whiteley, A. T. Cemgil, S. Godsill, "Bayesian Modelling of Temporal
+  Structure in Musical Audio" (bar pointer), ISMIR 2006.
+- F. Krebs, S. Böck, G. Widmer, "An Efficient State-Space Model for Joint
+  Tempo and Meter Tracking", ISMIR 2015.
+- M. E. P. Davies, S. Böck, "Temporal Convolutional Networks for Musical
+  Audio Beat Tracking", EUSIPCO 2019.
+- D. Fitzgerald, "Harmonic/Percussive Separation Using Median Filtering",
+  DAFx 2010; J. Driedger, M. Müller, S. Disch, "Extending Harmonic-Percussive
+  Separation of Audio Signals", ISMIR 2014.
+- J. C. Brown, "Calculation of a Constant Q Spectral Transform", *JASA*,
+  1991; J. C. Brown, M. S. Puckette, "An Efficient Algorithm for the
+  Calculation of a Constant Q Transform", *JASA*, 1992.
+- C. Schörkhuber, A. Klapuri, "Constant-Q Transform Toolbox for Music
+  Processing", SMC 2010.
+- C. L. Krumhansl, *Cognitive Foundations of Musical Pitch*, OUP, 1990.
+- D. Temperley, "What's Key for Key? The Krumhansl-Schmuckler Key-Finding
+  Algorithm Reconsidered", *Music Perception*, 1999.
+- J. Albrecht, D. Shanahan, "The Use of Large Corpora to Train a New Type of
+  Key-Finding Algorithm", *Music Perception*, 2013.
+- M. Mauch, S. Dixon, "pYIN: A Fundamental Frequency Estimator Using
+  Probabilistic Threshold Distributions", ICASSP 2014.
+- S. Gulati et al., "Automatic Tonic Identification in Indian Art Music:
+  Approaches and Evaluation", *J. New Music Research*, 2014.
+- F. Gouyon et al., "An Experimental Comparison of Audio Tempo Induction
+  Algorithms" (Acc1/Acc2), *IEEE TASLP*, 2006.
+- C. Raffel et al., "mir_eval: A Transparent Implementation of Common MIR
+  Metrics", ISMIR 2014.
+- S. Böck et al., "madmom: A New Python Audio and Music Signal Processing
+  Library", ACM MM 2016. A reference design for the HMM-based trackers.
