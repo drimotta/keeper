@@ -49,6 +49,11 @@ shape every milestone.
   decided by the product owner on 2026-12-18. Fitting a handful of
   documented parameters (thresholds, fusion weights, a confidence mapping) on
   a dev split by grid search is allowed; that is tuning, not a model.
+- **Five platforms, pure Rust.** The host app runs on Linux, macOS, Windows,
+  Android and iOS. Every dependency (library, CLI and dev) must be pure Rust:
+  no C/C++ sources, no `cc`/`cmake`/`bindgen` build scripts, no system
+  libraries. This keeps cross-compilation to all five platforms a matter of
+  installing Rust targets ([§6.4](#64-cross-platform-builds-and-tests)).
 
 ## 2. Glossary
 
@@ -171,8 +176,7 @@ Why: `seq` and `dsp` stay reusable and trivially unit-testable; `tempo` and
 | `serde`   | no      | `Serialize`/`Deserialize` on result and config types |
 | `eval`    | no      | `eval` module, `keeper-eval` binary |
 | `testkit` | no      | `testkit` module (also enabled for tests via dev-dependency self-reference) |
-| `plots`   | no      | Debug PNGs of intermediate features via `plotters` |
-| `ffmpeg`  | no      | FFmpeg decoding fallback (C dependency, static) |
+| `plots`   | no      | Debug PNGs of intermediate features via `plotters` (pure-Rust backend only, see STACK.md) |
 
 `cli` is on by default so that `cargo run -- analyze song.mp3` just works for
 developers. The host app opts out:
@@ -382,11 +386,19 @@ Key knobs:
 - **Time ↔ frame conversion** lives in exactly one place (`dsp::FrameClock`).
   It accounts for the centred-window offset, so the off-by-half-a-frame bug
   is impossible to reintroduce.
-- **Memory:** a 4-minute track ≈ 5.3 M samples ≈ 21 MB; its STFT ≈
-  20,700 × 1,025 f32 ≈ 85 MB. That's acceptable for phase 1. If the host app
-  needs less, compute the onset envelope and chroma frame by frame and drop
-  the full spectrogram. The module boundaries above allow that without API
-  changes.
+- **Memory (designed for phones):** target peak memory < 100 MB for a
+  10-minute track. Two rules follow from that, applied from the first
+  milestone rather than retrofitted:
+  - *Streaming decode.* Decoded packets are downmixed and resampled
+    incrementally (M1). Only the mono 22,050 Hz buffer is kept: ≈ 53 MB for
+    10 minutes, ≈ 21 MB for 4 minutes. Holding the decoded 44.1 kHz stereo
+    audio for 10 minutes would take ≈ 210 MB.
+  - *Chunked features.* The full STFT of a 4-minute track would take
+    ≈ 20,700 × 1,025 f32 ≈ 85 MB. Instead, STFT frames are produced in
+    chunks and turned straight into the compact features (onset envelope:
+    one value per frame; chroma: 12 per frame). HPSS needs ±15 frames of
+    context, which a ring buffer provides. The full matrix is materialised
+    only for debug plots.
 
 ## 6. Dependencies and air-gap procedure
 
@@ -421,7 +433,9 @@ about 50–150 MB of history.
 
 1. Check its license is compatible with the project's BSD license (MIT,
    Apache-2.0, MPL-2.0, BSD and Zlib are fine; GPL is not).
-2. Check its `build.rs` (and its dependencies') does no network access.
+2. Check it and its dependencies are pure Rust: no C/C++ sources, and no
+   `build.rs` that compiles native code, links system libraries or touches
+   the network. `scripts/ci.sh` enforces this (see below).
 3. Re-run `cargo vendor` on the connected machine and commit the vendor
    update in its own commit.
 4. Add the crate to `STACK.md` with a one-line rationale.
@@ -439,7 +453,59 @@ cargo clippy --offline --all-targets --all-features -- -D warnings
 cargo test --offline --all-features
 cargo test --offline --no-default-features            # the lib alone must build
 cargo doc --offline --no-deps --all-features
+
+# Pure-Rust rule: no crate that builds or links native code anywhere in the tree.
+if cargo tree --offline --all-features -e normal,build,dev --prefix none \
+     | grep -E '^(cc|cmake|bindgen|pkg-config|vcpkg) ' ; then
+  echo "native build dependency found" >&2; exit 1
+fi
+
+# Every target must at least type-check; pure Rust means no linker is needed.
+for target in $(cat scripts/targets.txt); do
+  cargo check --offline --no-default-features --target "$target"
+done
 ```
+
+### 6.4 Cross-platform builds and tests
+
+**Targets** (listed in `scripts/targets.txt`):
+
+| Platform | Targets |
+|----------|---------|
+| Linux | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` |
+| macOS | `x86_64-apple-darwin`, `aarch64-apple-darwin` |
+| Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` |
+| Android | `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android` (emulator) |
+| iOS | `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` (simulator on Intel Macs) |
+
+**Air-gapped toolchain bundle**, prepared on a connected machine:
+- `rust-std` for every target above, installed through `rustup` and copied
+  over (or with the standalone installers). The `rust-toolchain.toml`
+  `targets` list must match `scripts/targets.txt`.
+- The Android NDK (for linking Android test binaries), Xcode with the iOS
+  SDK on the macOS machine, and the MSVC build tools on the Windows machine.
+  These are linkers, not dependencies: the pure-Rust rule still holds.
+- `cargo-ndk` and `cargo-dinghy`, built from vendored sources, for running
+  tests on Android emulators and iOS simulators.
+
+**Test levels:**
+1. Every commit: `cargo check` for all targets (in `ci.sh`, any host).
+2. Every merge to `main`: the full test suite natively on Linux, macOS and
+   Windows; the library tests (`--no-default-features --features testkit`)
+   on an Android emulator and an iOS simulator through `cargo-dinghy`.
+3. Before each release: the benchmark suite on one physical mid-range
+   Android phone and one iPhone, recorded in `docs/EVAL_RESULTS.md`.
+
+**Cross-platform consistency.** FFT crates pick SIMD code paths per CPU (AVX
+on x86_64, NEON on ARM), so floats differ in the last bits between
+platforms. Golden-file tests use tolerances, and the categorical outputs
+(key, BPM rounded to 0.1, beat count) must be identical on every platform
+for the fixture suite.
+
+**Binary size.** Mobile apps care about size. Measure the library's
+contribution to a release build with LTO on `aarch64-linux-android` and
+`aarch64-apple-ios` in M9. The initial target is < 3 MB per architecture.
+Only the symphonia codecs actually needed are enabled.
 
 ## 7. Phase 0 — Foundations
 
@@ -464,14 +530,16 @@ milestone is one worktree/branch and several small commits.
    [§3.3](#33-feature-flags).
 2. Add `#![forbid(unsafe_code)]` and `#![warn(missing_docs)]` to `lib.rs`.
    `missing_docs` enforces the doc-comment convention mechanically.
-3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy` and
-   `rustfmt`), `rustfmt.toml` and `clippy.toml`.
+3. Add `rust-toolchain.toml` (pin the current stable, plus `clippy`,
+   `rustfmt` and the `targets` from [§6.4](#64-cross-platform-builds-and-tests)),
+   `rustfmt.toml` and `clippy.toml`.
 4. Vendor the initial dependencies and set up `.cargo/config.toml`
    ([§6.1](#61-vendoring)).
-5. Add `scripts/ci.sh` ([§6.3](#63-ci-script)).
+5. Add `scripts/ci.sh` ([§6.3](#63-ci-script)) and `scripts/targets.txt`.
 6. Add a stub `KeeperError` and the result types with their doc comments.
 
-**Done when:** `scripts/ci.sh` passes with networking disabled.
+**Done when:** `scripts/ci.sh` passes with networking disabled, including
+`cargo check` for all eleven targets.
 
 ### M1 — Audio input
 
@@ -497,19 +565,27 @@ milestone is one worktree/branch and several small commits.
   containing NaN/±∞ → those samples are replaced with 0 and a warning is
   logged; a file over `max_duration_s` → `TooLong`, detected from container
   metadata when available, before decoding the whole file.
+- Streaming: decoding a 10-minute 44.1 kHz stereo file keeps peak heap
+  growth below 70 MB (the 53 MB output plus working buffers), measured with
+  a counting global allocator installed in that test binary only.
+- Chunk-size independence: resampling in chunks of 1,000, 4,096 and 65,536
+  samples gives outputs that agree to 1e-6.
 
 **Tasks**
 1. `audio::decode`: symphonia probe → first audio track → packet loop →
-   `SampleBuffer<f32>`. Handle `DecodeError` per packet by skipping and
+   `SampleBuffer<f32>`, with each packet downmixed and fed to the resampler
+   straight away; the decoded native-rate audio is never held in full. Handle `DecodeError` per packet by skipping and
    counting; give up only if more than 10% of packets fail.
 2. `audio::downmix`: mean of channels.
 3. `audio::resample`: `rubato` sinc resampler with a fixed, documented
-   quality preset. Skip it when the rate already matches.
+   quality preset, used incrementally (fixed input chunks, carried state).
+   Skip it when the rate already matches.
 4. `audio::AudioBuffer { samples, sample_rate, original_rate, original_channels }`.
 5. Fixture script `scripts/make-fixtures.sh`, run once on a connected
-   machine. It generates tones with `testkit`, encodes them with
-   `ffmpeg`/`flac`/`lame`, and records SHA-256 sums in
-   `tests/fixtures/CHECKSUMS`. Keep each fixture under 100 KB.
+   machine. It generates tones with `testkit`, encodes them with the
+   `ffmpeg`/`flac`/`lame` command-line tools, and records SHA-256 sums in
+   `tests/fixtures/CHECKSUMS`. Keep each fixture under 100 KB. These tools
+   only produce committed test files; they are not dependencies of keeper.
 
 **Done when:** all format tests pass and `cargo run -- info <file>` prints
 the duration, original rate and channel count.
@@ -598,6 +674,10 @@ in the PR (optional).
   sum equals the sum of the CQTs (linearity).
 - `dsp::filters::median` matches a naive implementation (property test on
   random input).
+- Chunked processing: computing the onset envelope and chroma in chunks of
+  64, 512 and 4,096 frames gives the same result as one pass over the whole
+  signal (to 1e-5), including at chunk boundaries where HPSS needs
+  neighbouring frames.
 
 **Tasks**
 1. `Matrix<f32>` (row-major, frame-first), with row/column iterators.
@@ -605,16 +685,20 @@ in the PR (optional).
    using a cached `realfft` plan. Return magnitudes; keep phase only behind a
    flag (phase 3 needs it for complex-domain onsets).
 3. `mel(spec, n_mels = 128, fmin = 30, fmax = 11_000)`.
-4. `hpss(spec, kernel_time = 31, kernel_freq = 31, power = 2.0)` with soft
+4. A chunked driver (`dsp::FrameStream`) that yields STFT frames in blocks
+   and keeps a ring buffer of the ±15 frames HPSS needs. Downstream features
+   consume blocks, so the full spectrogram is never stored
+   ([§5](#5-internal-data-representation)).
+5. `hpss(spec, kernel_time = 31, kernel_freq = 31, power = 2.0)` with soft
    Wiener masks (Fitzgerald 2010; Driedger et al. 2014 for the margin
    variant).
-5. `cqt`: Brown–Puckette spectral-kernel method. Precompute a sparse kernel
+6. `cqt`: Brown–Puckette spectral-kernel method. Precompute a sparse kernel
    (threshold 0.0054) once per configuration and cache it in the `Analyzer`.
    Defaults: `fmin = C2`, 6 octaves, 36 bins/octave, hop 512. The lowest bin
    needs a window of ≈ 17,400 samples at 22,050 Hz, hence an FFT size of
    32,768. If profiling shows this is slow, switch to octave-wise
    decimation (Schörkhuber & Klapuri 2010).
-6. Log compression helper `log1p(γ · x)` with γ documented per use.
+7. Log compression helper `log1p(γ · x)` with γ documented per use.
 
 **Done when:** all tests pass and a criterion benchmark records STFT/CQT
 throughput for a 4-minute signal.
@@ -1089,17 +1173,21 @@ work). The following commits make them pass one at a time.
 
 ## 12. Performance, robustness and error handling
 
-**Performance budget** (4-minute track, single thread, developer laptop;
-measured by criterion and by `Diagnostics` timings):
+**Performance budget** (4-minute track, single thread; measured by
+criterion and by `Diagnostics` timings). The phone column is a first guess
+to confirm on real devices ([§6.4](#64-cross-platform-builds-and-tests)):
 
-| Stage | Budget |
-|-------|--------|
-| Decode + resample | 400 ms |
-| STFT + HPSS | 400 ms |
-| Onset + tempo + beats | 200 ms |
-| CQT + tuning + chroma + key | 600 ms |
-| **Total phase 1** | **< 2 s** |
-| Phase 2 additions (HMMs) | < 1.5 s |
+| Stage | Developer laptop | Mid-range phone |
+|-------|------------------|-----------------|
+| Decode + resample | 400 ms | 1.2 s |
+| STFT + HPSS | 400 ms | 1.2 s |
+| Onset + tempo + beats | 200 ms | 0.6 s |
+| CQT + tuning + chroma + key | 600 ms | 1.8 s |
+| **Total phase 1** | **< 2 s** | **< 6 s** |
+| Phase 2 additions (HMMs) | < 1.5 s | < 4.5 s |
+
+Peak memory: < 100 MB for a 10-minute track on every platform
+([§5](#5-internal-data-representation)).
 
 **Robustness**
 - Sanitise input: non-finite samples → 0 with a `warn!`.
@@ -1117,6 +1205,13 @@ measured by criterion and by `Diagnostics` timings):
 - No global state, no thread pools created by the library, no `println!`;
   diagnostics go through `log` at `debug`/`trace`.
 - `Analyzer` is `Send + Sync`; caches are immutable after construction.
+- Mobile-friendly: cancellation is polled often enough to stop within
+  ≈ 100 ms (an app moving to the background must be able to stop work);
+  `analyze_reader` and `analyze_samples` cover hosts that have no file
+  paths, such as Android content URIs.
+- FFI-friendly results: result types are plain owned data (numbers, enums,
+  `Vec`s, no lifetimes or generics), so a binding layer for Kotlin or Swift
+  can wrap them thinly if one is needed ([§13](#13-open-questions)).
 - Public types are `#[non_exhaustive]` and gain fields as phases land.
   Removing or renaming fields requires a major version bump.
 
@@ -1125,28 +1220,33 @@ measured by criterion and by `Diagnostics` timings):
 Please answer these before or during the relevant milestones; each one
 changes the plan.
 
-1. **Formats.** Is symphonia's set (WAV, FLAC, MP3, AAC/M4A, Vorbis, ALAC)
-   enough, or are Opus, WMA or others required? Those bring in a statically
-   linked FFmpeg (C toolchain on the air-gapped machine).
-2. **Host app targets.** Which OSes and architectures will the host app
-   run on (desktop only, mobile, WebAssembly)? This affects FFmpeg and the
-   performance budget.
-3. **Toolchain.** What is the host app's Rust version? This crate's MSRV
+Answered so far (2026-12-18):
+- Formats: symphonia's set is enough. No FFmpeg.
+- Targets: Linux, macOS, Windows, Android and iOS. Pure-Rust dependencies
+  only.
+- Phase 3: signal processing only, no trained models.
+
+1. **Host app language.** Is the host app Rust on every platform, or are the
+   Android/iOS layers Kotlin/Swift? In the second case a binding crate
+   (UniFFI, or a C ABI) is needed. It would live next to this crate, not in
+   it.
+2. **Toolchain.** What is the host app's Rust version? This crate's MSRV
    must not exceed it.
-4. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
+3. **Input profile.** Typical genres, lengths and BPM range? Is 60–200 BPM
    right? For half-time genres (DnB, trap), should 87 or 174 be the primary
    answer?
-5. **Phase 1 output.** Does the host app need beat positions in phase 1, or
+4. **Phase 1 output.** Does the host app need beat positions in phase 1, or
    only BPM and key? Does it need enharmonic spelling rules (F# vs G♭) or
    modes beyond major/minor (Dorian, Mixolydian) before phase 3?
-6. **Phase 2 granularity.** Minimum segment length that's useful to the host
+5. **Phase 2 granularity.** Minimum segment length that's useful to the host
    app (seconds, bars)?
-7. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
+6. **Vendoring.** Commit `vendor/` to the repo, or ship it as a separate
    archive?
-8. **Datasets.** Which datasets can legally be copied into the air-gapped
+7. **Datasets.** Which datasets can legally be copied into the air-gapped
    environment? Is there an in-house catalogue that could be annotated?
-9. **Latency and resources.** Is the < 2 s budget right? Memory ceiling?
-    Will streaming/incremental analysis ever be needed?
+8. **Latency and resources.** Are the laptop and phone budgets in §12
+   right, and is 100 MB peak memory acceptable on the lowest-end phone you
+   support? Will streaming/incremental analysis ever be needed?
 
 ## 14. References
 

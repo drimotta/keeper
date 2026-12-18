@@ -80,8 +80,16 @@ cargo run --release --features eval,testkit --bin keeper-eval -- synthetic --sui
 ## Supported formats
 
 Through [symphonia](https://github.com/pdeljanov/Symphonia): WAV, FLAC,
-MP3, AAC/M4A, Ogg Vorbis, ALAC. Other formats (e.g. Opus) will need the
-optional `ffmpeg` feature.
+MP3, AAC/M4A, Ogg Vorbis, ALAC. For anything else, decode it in the host
+app and pass the samples to `analyze_samples`.
+
+## Platforms
+
+Linux, macOS, Windows, Android and iOS. All dependencies are pure Rust, so
+building for a platform only needs its Rust target installed (plus the
+platform linker to produce binaries).
+
+Keeper uses signal processing only: there are no trained models inside.
 
 ## Building offline
 

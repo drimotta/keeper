@@ -25,6 +25,9 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
    network at build or run time.
 6. **Signal processing only.** No trained models of any kind, including ones
    that would run offline inside the binary.
+7. **Five platforms, pure Rust.** Linux, macOS, Windows, Android and iOS.
+   Every dependency is pure Rust, so cross-compiling needs nothing but Rust
+   targets. Memory and speed budgets are set for phones, not just laptops.
 
 ## Phases at a glance
 
@@ -43,12 +46,16 @@ measured.
 - Library + CLI package layout with feature flags (`cli`, `serde`, `plots`).
 - Vendored dependencies; `cargo build --offline` and `cargo test --offline`
   pass on an air-gapped machine.
-- Audio input: any symphonia-supported format → mono `f32` at 22,050 Hz.
+- Audio input: any symphonia-supported format → mono `f32` at 22,050 Hz,
+  decoded and resampled in a streaming fashion to keep memory low.
+- Cross-platform checks: the library type-checks for all eleven targets
+  (desktop, Android, iOS).
 - `testkit`: synthetic signal generator (click tracks, chord progressions,
   tuning offsets, swing, noise, tempo/key changes).
 - Evaluation metrics: tempo Acc1/Acc2, beat F-measure, MIREX key score.
 
-**Exit criteria:** a CI script runs fmt, clippy and tests offline. Synthetic
+**Exit criteria:** a CI script runs fmt, clippy and tests offline, and
+`cargo check` passes for every target. Synthetic
 WAV, FLAC and MP3 fixtures decode to the expected length and sample rate.
 Metrics match hand-computed reference values.
 
@@ -77,7 +84,8 @@ measured):**
 | Tempo Acc2 (octave-tolerant) | 100% | ≥ 90% |
 | Beat F-measure (±70 ms) | ≥ 0.95 | ≥ 0.70 (Ballroom) |
 | Key MIREX weighted | ≥ 0.98 | ≥ 0.60 (GiantSteps key) |
-| Runtime, 4-min track, single thread | — | < 2 s on a developer laptop |
+| Runtime, 4-min track, single thread | — | < 2 s on a developer laptop, < 6 s on a mid-range phone |
+| Peak memory, 10-min track | — | < 100 MB |
 
 ## Phase 2 — Changing but quantized tempo and key
 
@@ -120,8 +128,10 @@ contested.
 - Source separation, transcription, or chord labelling as end-user features.
   Chords may appear internally as an intermediate step.
 - Any network access, cloud model, or trained model.
-- Bindings to other languages. The host app consumes the Rust crate directly.
-  A C ABI can come later if needed.
+- Bindings to other languages inside this crate. If the host app's mobile
+  layers are Kotlin/Swift, a thin binding crate (UniFFI or a C ABI) will sit
+  next to this one; see the open questions in the plan.
+- WebAssembly. Not a target, though nothing in the design rules it out.
 
 ## Risks
 
@@ -130,6 +140,8 @@ contested.
 | Tempo octave errors (half/double) | Tempo prior, report top-2 candidates, track Acc2 alongside Acc1 |
 | Relative major/minor and modal ambiguity | Report runner-up key with confidence; use MIREX weighted score |
 | Recordings not tuned to A440 | Global (phase 1) and time-varying (phase 3) tuning estimation |
-| Exotic formats symphonia can't decode | Opt-in `ffmpeg` feature with a statically linked FFmpeg |
+| Formats symphonia can't decode (e.g. Opus voice notes on Android) | Out of scope for decoding; the host app can decode with the platform decoder (MediaCodec, AVFoundation, Media Foundation) and call `analyze_samples` |
+| Slow or memory-starved phones | Streaming decode, chunked features, phone budgets measured on real devices before each release |
+| Float results differing across CPUs (SIMD paths) | Tolerance-based golden tests; categorical results must match on every platform |
 | Signal-processing ceiling on free-timed music | Fuse several cues (band-wise onsets, harmonic change, local pulse); measure the gap to published neural trackers and accept it |
 | Dataset licensing | Datasets stay outside the repo and are used for internal evaluation only |
