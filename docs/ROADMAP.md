@@ -3,7 +3,8 @@
 Keeper ingests a song from an audio file, analyses its waveform fully offline,
 and reports its **tempo** (BPM and beat positions) and **key** (later: scale
 and tuning). It is a library first, meant to be embedded in a host
-application, with a CLI for testing and evaluation.
+application, with a CLI for testing and evaluation. Kotlin (Android) and
+Swift (iOS) apps use it through a separate FFI layer.
 
 This document covers the *what* and *when*. The *how*, milestone by milestone
 and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
@@ -28,6 +29,9 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 7. **Five platforms, pure Rust.** Linux, macOS, Windows, Android and iOS.
    Every dependency is pure Rust, so cross-compiling needs nothing but Rust
    targets. Memory and speed budgets are set for phones, not just laptops.
+8. **The FFI is a layer, not a concern of the core.** Kotlin and Swift
+   bindings live in their own crate on top of the core's public API. The
+   analysis code never knows they exist.
 
 ## Phases at a glance
 
@@ -43,7 +47,8 @@ and test by test, is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 **Goal:** a repository where any algorithm can be written test-first and
 measured.
 
-- Library + CLI package layout with feature flags (`cli`, `serde`, `plots`).
+- Cargo workspace: the core crate (library + CLIs behind feature flags
+  `cli`, `serde`, `plots`) and, from phase 1, the FFI crate.
 - Vendored dependencies; `cargo build --offline` and `cargo test --offline`
   pass on an air-gapped machine.
 - Audio input: any symphonia-supported format → mono `f32` at 22,050 Hz,
@@ -72,8 +77,12 @@ metronome and one key.
 - Beat tracking (Ellis dynamic programming).
 - Chroma (tuning-corrected) + key-profile correlation over the 24 major/minor
   keys.
-- Public `Analyzer` API and `keeper analyze` CLI with JSON/text output.
+- Public `Analyzer` API (including a streaming `Session` for PCM pushed in
+  chunks) and `keeper analyze` CLI with JSON/text output.
 - `keeper-eval` running against local copies of public datasets.
+- FFI track: the `keeper-ffi` crate (UniFFI), an Android AAR for Kotlin and
+  a Swift package (XCFramework) for iOS and macOS, each with an idiomatic
+  async wrapper, cancellation and progress.
 
 **Exit criteria (initial targets, recalibrated once the baseline is
 measured):**
@@ -86,6 +95,11 @@ measured):**
 | Key MIREX weighted | ≥ 0.98 | ≥ 0.60 (GiantSteps key) |
 | Runtime, 4-min track, single thread | — | < 2 s on a developer laptop, < 6 s on a mid-range phone |
 | Peak memory, 10-min track | — | < 100 MB |
+
+FFI exit criteria: sample apps on the Android emulator and the iOS simulator
+show BPM and key for a bundled file. Core, Kotlin and Swift give identical
+key, BPM and beat count on the shared fixtures. The budgets above hold on one
+physical Android phone and one iPhone.
 
 ## Phase 2 — Changing but quantized tempo and key
 
@@ -128,9 +142,9 @@ contested.
 - Source separation, transcription, or chord labelling as end-user features.
   Chords may appear internally as an intermediate step.
 - Any network access, cloud model, or trained model.
-- Bindings to other languages inside this crate. If the host app's mobile
-  layers are Kotlin/Swift, a thin binding crate (UniFFI or a C ABI) will sit
-  next to this one; see the open questions in the plan.
+- Bindings beyond Kotlin and Swift (C, C#, Python, …). Kotlin on the
+  desktop JVM waits on the desktop host language decision (open questions
+  in the plan).
 - WebAssembly. Not a target, though nothing in the design rules it out.
 
 ## Risks
@@ -145,3 +159,6 @@ contested.
 | Float results differing across CPUs (SIMD paths) | Tolerance-based golden tests; categorical results must match on every platform |
 | Signal-processing ceiling on free-timed music | Fuse several cues (band-wise onsets, harmonic change, local pulse); measure the gap to published neural trackers and accept it |
 | Dataset licensing | Datasets stay outside the repo and are used for internal evaluation only |
+| Offline Kotlin/Swift builds (Gradle plugins, JNA, simulator runtimes) | Local Maven mirror and pre-installed SDKs as part of the air-gap bundle; Gradle always runs `--offline` |
+| Result fields added in later phases break Kotlin/Swift consumers (their records are exhaustive) | The FFI crate and bindings are versioned separately from the core, with a changelog; UniFFI checksums catch library/binding mismatches |
+| Release builds of the Android app stripping JNA or generated classes | Consumer R8/ProGuard rules shipped in the AAR, tested with R8 enabled |

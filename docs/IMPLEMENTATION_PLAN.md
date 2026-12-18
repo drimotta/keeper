@@ -217,12 +217,12 @@ the Kotlin/Swift surface can never leak into the analysis code.
 | `testkit` | no      | `testkit` module (also enabled for tests via dev-dependency self-reference) |
 | `plots`   | no      | Debug PNGs of intermediate features via `plotters` (pure-Rust backend only, see STACK.md) |
 
-`cli` is on by default so that `cargo run -- analyze song.mp3` just works for
+`cli` is on by default so that `cargo run -p keeper -- analyze song.mp3` just works for
 developers. The host app opts out:
 
 ```toml
 # In the host application's Cargo.toml.
-keeper = { path = "../keeper", default-features = false, features = ["serde"] }
+keeper = { path = "../keeper/src/keeper", default-features = false, features = ["serde"] }
 ```
 
 ### 3.4 Pipeline
@@ -832,7 +832,7 @@ milestone is one worktree/branch and several small commits.
    `tests/fixtures/CHECKSUMS`. Keep each fixture under 100 KB. These tools
    only produce committed test files; they are not dependencies of keeper.
 
-**Done when:** all format tests pass and `cargo run -- info <file>` prints
+**Done when:** all format tests pass and `cargo run -p keeper -- info <file>` prints
 the duration, original rate and channel count.
 
 ### M2 — Testkit (synthetic ground truth)

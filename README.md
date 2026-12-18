@@ -5,7 +5,8 @@ it reports the BPM, beat positions and key, computed entirely offline from
 the waveform. No network, no cloud model.
 
 It is a Rust **library** meant to be embedded in a host application, plus a
-**CLI** for testing and evaluation.
+**CLI** for testing and evaluation. Kotlin (Android) and Swift (iOS, macOS)
+apps use it through a separate FFI layer.
 
 > **Status: planning.** Nothing below is implemented yet. The API and CLI
 > shown here are the targets described in
@@ -21,13 +22,22 @@ It is a Rust **library** meant to be embedded in a host application, plus a
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the exit criteria of each phase.
 
-## Using the library (planned API)
+## Repository layout
+
+```
+src/keeper/        core library + test CLIs (keeper, keeper-eval)
+src/keeper-ffi/    UniFFI layer exposing the core to Kotlin and Swift
+src/bindings/      Android library (AAR) and Swift package built on keeper-ffi
+docs/              roadmap and implementation plan
+```
+
+## Using the library from Rust (planned API)
 
 ```toml
 # Cargo.toml of the host application. Disabling default features leaves the
 # CLI dependencies out of the host build.
 [dependencies]
-keeper = { path = "../keeper", default-features = false }
+keeper = { path = "../keeper/src/keeper", default-features = false }
 ```
 
 ```rust
@@ -52,20 +62,43 @@ fn main() -> Result<(), keeper::KeeperError> {
 
 Other entry points accept a `Read + Seek` source (`analyze_reader`) or
 decoded PCM (`analyze_samples`). `analyze_with` adds progress and
-cancellation hooks for UIs.
+cancellation hooks for UIs. `session` accepts PCM pushed in chunks.
+
+## Using it from Kotlin and Swift (planned API)
+
+```kotlin
+// Runs on Dispatchers.Default; cancelling the coroutine cancels the analysis.
+val analyzer = KeeperAnalyzer(settings = null)
+val result = analyzer.analyze(File(context.cacheDir, "song.mp3"))
+val first = result.segments.first()
+println("${first.tempo.bpm} BPM, ${first.key}")
+```
+
+```swift
+// Runs in a detached task; cancelling the Task cancels the analysis.
+let analyzer = try KeeperAnalyzer(settings: nil)
+let result = try await analyzer.analyze(fileURL)
+if let first = result.segments.first {
+    print("\(first.tempo.bpm) BPM, \(first.key)")
+}
+```
+
+For formats Keeper can't decode, decode with `MediaCodec` or `AVFoundation`
+and push the samples through a `PcmSession`. The integration guide will be
+`docs/FFI.md`.
 
 ## Using the CLI (planned)
 
 ```bash
-cargo run --release -- analyze song.mp3
+cargo run --release -p keeper -- analyze song.mp3
 ```
 
 ```bash
-cargo run --release -- analyze songs/*.flac --format json --beats
+cargo run --release -p keeper -- analyze songs/*.flac --format json --beats
 ```
 
 ```bash
-cargo run --release -- analyze song.wav --sonify clicks.wav
+cargo run --release -p keeper -- analyze song.wav --sonify clicks.wav
 ```
 
 `--sonify` writes the song with a click on every detected beat, so you can
@@ -74,7 +107,7 @@ check the beats by ear.
 Evaluation against synthetic songs and local datasets:
 
 ```bash
-cargo run --release --features eval,testkit --bin keeper-eval -- synthetic --suite phase1
+cargo run --release -p keeper --features eval,testkit --bin keeper-eval -- synthetic --suite phase1
 ```
 
 ## Supported formats

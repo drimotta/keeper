@@ -26,7 +26,7 @@ output.
 | Item            | Choice                                   | Notes                                             |
 |-----------------|------------------------------------------|---------------------------------------------------|
 | Language        | Rust, edition 2024                       | Toolchain pinned via `rust-toolchain.toml`        |
-| Package shape   | One package: library + feature-gated bins | `src/lib.rs`, `src/bin/keeper.rs`, `src/bin/keeper-eval.rs` |
+| Package shape   | Cargo virtual workspace | `src/keeper/` (core lib + feature-gated CLIs), `src/keeper-ffi/` (Kotlin/Swift FFI), `src/bindings/{android,apple}/` |
 | Build           | Cargo, `--offline` always                | All crates vendored under `vendor/`               |
 | Lint / format   | `clippy` (`-D warnings`), `rustfmt`      | Shipped with the toolchain, no network needed     |
 | Cross-platform  | `rust-std` for every target, `cargo-ndk`, `cargo-dinghy` | Copied in ahead of time; see `docs/IMPLEMENTATION_PLAN.md` §6.4 |
@@ -45,6 +45,22 @@ output.
 `ndarray` and `rayon` are deliberately **not** required up front. Start with
 plain `Vec<f32>` plus a small row-major `Matrix` type, and add them only if
 profiling shows the need. This keeps the library light for the host app.
+
+## FFI crate (`keeper-ffi`)
+
+| Crate    | Purpose                                                    | License |
+|----------|------------------------------------------------------------|---------|
+| `uniffi` | Generates Kotlin and Swift bindings from Rust annotations; pure Rust, including the `uniffi-bindgen` binary built from vendored sources | MPL-2.0 |
+
+## Kotlin and Swift toolchains (bindings only)
+
+| Platform | Tools | Runtime dependencies shipped to apps |
+|----------|-------|--------------------------------------|
+| Android  | JDK, Kotlin, Gradle + Android Gradle Plugin (local Maven mirror, `--offline`), Android SDK/NDK, emulator images | JNA (AAR, required by UniFFI's Kotlin code), kotlinx-coroutines |
+| iOS / macOS | Xcode (Swift, `xcodebuild`, `lipo`), iOS simulator runtimes | None beyond the XCFramework |
+
+JNA contains its own native library. It is a Kotlin-side dependency, so the
+pure-Rust rule (which covers Rust crates) doesn't apply to it.
 
 ## CLI / tooling dependencies (feature-gated, never pulled in by library users)
 
