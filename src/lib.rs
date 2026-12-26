@@ -8,5 +8,6 @@
 pub mod audio;
 pub mod dsp;
 pub mod error;
+pub mod tempo;
 
 pub use error::KeeperError;
