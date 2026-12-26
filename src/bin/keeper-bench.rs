@@ -183,10 +183,12 @@ fn print_track_diagnostics(label: &str, row: &ManifestRow, res: &AnalysisResult)
         None => "expected=n/a".into(),
     };
     println!(
-        "  tempo:  detected={:.2} BPM (half={:.1}, dbl={:.1}) conf={:.2} stab={:.2} | {bpm_status}",
+        "  tempo:  detected={:.2} BPM (half={:.1}, dbl={:.1}) drift={:.1}-{:.1} conf={:.2} stab={:.2} | {bpm_status}",
         res.tempo.bpm,
         res.tempo.half_time_bpm,
         res.tempo.double_time_bpm,
+        res.tempo.drift_min_bpm,
+        res.tempo.drift_max_bpm,
         res.tempo.confidence,
         res.tempo.stability
     );
@@ -235,8 +237,30 @@ fn print_track_diagnostics(label: &str, row: &ManifestRow, res: &AnalysisResult)
         })
         .collect();
     println!("          top5_key: {}", key_cands.join(", "));
+    if res.key.segments.len() > 1 {
+        let segs: Vec<String> = res
+            .key
+            .segments
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}-{}:{}",
+                    format_mmss(s.start_secs),
+                    format_mmss(s.end_secs),
+                    format_key_compact(s.tonic, s.mode)
+                )
+            })
+            .collect();
+        println!("          segments: {}", segs.join(" | "));
+    }
     println!("          full_hpcp: {}", format_chroma(&res.key.full_chroma));
     println!("          bass_hpcp: {}", format_chroma(&res.key.bass_chroma));
+}
+
+/// Formats seconds as `M:SS`.
+fn format_mmss(secs: f64) -> String {
+    let total = secs.round().max(0.0) as u64;
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
 /// Formats a 12-bin chroma vector aligned to chromatic note names `C..B`.
