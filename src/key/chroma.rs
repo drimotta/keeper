@@ -23,25 +23,74 @@ pub struct DualChroma {
     pub harmonic_energy_ratio: f64,
 }
 
-/// Extracts tuning-compensated full-band and bass-band HPCP vectors from `cqt`.
-pub fn extract_dual_hpcp(cqt: &CqtSpectrogram, tuning_offset_cents: f64) -> DualChroma {
+/// Harmonic-filtered CQT spectrogram ready for global or windowed HPCP extraction.
+#[derive(Debug, Clone)]
+pub struct HarmonicCqt {
+    /// Time-ordered harmonic CQT frames.
+    pub frames: Vec<Vec<f64>>,
+    /// Bins per octave (`36`).
+    pub bins_per_octave: usize,
+    /// Frame rate in Hz.
+    pub frame_rate: f64,
+    /// Fraction of total CQT energy classified as harmonic by 2D median HPSS.
+    pub harmonic_energy_ratio: f64,
+}
+
+/// Runs 2D median-filter HPSS directly in CQT space once per track.
+///
+/// Uses a 13-frame (~1.2 s) horizontal kernel and 15-bin (5 semitone) vertical
+/// kernel so 300–400 ms resonant drum booms (such as samba *surdos* or floor
+/// toms) are suppressed while sustained guitar/bass/vocal notes pass cleanly.
+pub fn filter_harmonic_cqt(cqt: &CqtSpectrogram) -> HarmonicCqt {
     let num_frames = cqt.frames.len();
     let num_bins = cqt.num_bins();
     if num_frames == 0 || num_bins == 0 {
-        return DualChroma {
-            full: [0.0; 12],
-            bass: [0.0; 12],
+        return HarmonicCqt {
+            frames: Vec::new(),
+            bins_per_octave: cqt.bins_per_octave,
+            frame_rate: cqt.frame_rate,
             harmonic_energy_ratio: 0.5,
         };
     }
 
-    // Step 1: 2D median-filter HPSS in CQT space (9 frames ≈ 0.84 s horizontal,
-    // 15 bins = 5 semitones vertical) removes broadband drum transients while
-    // preserving sustained guitar/bass/vocal pitch ridges.
-    let (harmonic_frames, harmonic_energy_ratio) = cqt_harmonic_mask(&cqt.frames, 9, 15);
+    let (frames, harmonic_energy_ratio) = cqt_harmonic_mask(&cqt.frames, 13, 15);
+    HarmonicCqt {
+        frames,
+        bins_per_octave: cqt.bins_per_octave,
+        frame_rate: cqt.frame_rate,
+        harmonic_energy_ratio,
+    }
+}
+
+/// Extracts tuning-compensated full-band and bass-band HPCP vectors from `cqt`.
+pub fn extract_dual_hpcp(cqt: &CqtSpectrogram, tuning_offset_cents: f64) -> DualChroma {
+    let harmonic = filter_harmonic_cqt(cqt);
+    extract_dual_hpcp_slice(&harmonic, tuning_offset_cents, 0, harmonic.frames.len())
+}
+
+/// Extracts tuning-compensated full-band and bass-band HPCP vectors over the
+/// frame range `start..end` of a pre-filtered [`HarmonicCqt`].
+pub fn extract_dual_hpcp_slice(
+    harmonic: &HarmonicCqt,
+    tuning_offset_cents: f64,
+    start: usize,
+    end: usize,
+) -> DualChroma {
+    let end = end.min(harmonic.frames.len());
+    let start = start.min(end);
+    let slice = &harmonic.frames[start..end];
+    if slice.is_empty() || slice[0].is_empty() {
+        return DualChroma {
+            full: [0.0; 12],
+            bass: [0.0; 12],
+            harmonic_energy_ratio: harmonic.harmonic_energy_ratio,
+        };
+    }
+
+    let num_bins = slice[0].len();
 
     // Compute per-frame harmonic energy to discard near-silent intros/outros.
-    let energies: Vec<f64> = harmonic_frames
+    let energies: Vec<f64> = slice
         .iter()
         .map(|f| f.iter().map(|&v| v * v).sum::<f64>())
         .collect();
@@ -49,10 +98,10 @@ pub fn extract_dual_hpcp(cqt: &CqtSpectrogram, tuning_offset_cents: f64) -> Dual
     sorted_e.sort_by(|a, b| a.total_cmp(b));
     let silence_thresh = sorted_e[sorted_e.len() / 5] * 0.5;
 
-    let bins_per_semitone = cqt.bins_per_octave as f64 / 12.0;
+    let bins_per_semitone = harmonic.bins_per_octave as f64 / 12.0;
     let tuning_shift_bins = (tuning_offset_cents / 100.0) * bins_per_semitone;
     // Bass band: C1 (32.7 Hz, bin 0) through G#3 (~207.6 Hz, bin 96 = 32 semitones).
-    let bass_hi_bin = (32 * (cqt.bins_per_octave / 12)).min(num_bins);
+    let bass_hi_bin = (32 * (harmonic.bins_per_octave / 12)).min(num_bins);
 
     // Precompute for each CQT bin its nearest pitch class (0..12) and cosine-squared
     // window weight around the tuned semitone center.
@@ -74,7 +123,7 @@ pub fn extract_dual_hpcp(cqt: &CqtSpectrogram, tuning_offset_cents: f64) -> Dual
     let mut full_acc = [0.0_f64; 12];
     let mut bass_acc = [0.0_f64; 12];
 
-    for (frame, &energy) in harmonic_frames.iter().zip(energies.iter()) {
+    for (frame, &energy) in slice.iter().zip(energies.iter()) {
         if energy < silence_thresh || energy <= 1e-12 {
             continue;
         }
@@ -113,7 +162,7 @@ pub fn extract_dual_hpcp(cqt: &CqtSpectrogram, tuning_offset_cents: f64) -> Dual
     DualChroma {
         full: full_acc,
         bass: bass_acc,
-        harmonic_energy_ratio,
+        harmonic_energy_ratio: harmonic.harmonic_energy_ratio,
     }
 }
 

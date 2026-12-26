@@ -25,5 +25,5 @@ pub mod tempo;
 
 pub use analyzer::{AnalysisResult, Analyzer};
 pub use error::KeeperError;
-pub use key::{KeyCandidate, KeyEstimate, Mode, PitchClass};
+pub use key::{KeyCandidate, KeyEstimate, KeySegment, Mode, PitchClass};
 pub use tempo::{SubbandEnergy, TempoCandidate, TempoEstimate};

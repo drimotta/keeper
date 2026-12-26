@@ -4,10 +4,10 @@
 //! root anchoring.
 
 use crate::dsp::cqt::CqtSpectrogram;
-use crate::key::chroma::extract_dual_hpcp;
+use crate::key::chroma::{DualChroma, HarmonicCqt, extract_dual_hpcp_slice, filter_harmonic_cqt};
 use crate::key::templates::best_mode_correlation;
 use crate::key::tuning::estimate_tuning_offset_cents;
-use crate::key::{KeyCandidate, KeyEstimate, Mode, PitchClass};
+use crate::key::{KeyCandidate, KeyEstimate, KeySegment, Mode, PitchClass};
 
 /// Weight given to full-band HPCP template correlation vs. bass-band root
 /// alignment (`1.0 - FULL_BAND_WEIGHT`).
@@ -17,12 +17,38 @@ use crate::key::{KeyCandidate, KeyEstimate, Mode, PitchClass};
 /// metal; weighting the low-end bass root (0.28) cleanly disambiguates them.
 const FULL_BAND_WEIGHT: f64 = 0.72;
 
-/// Estimates the musical key, mode, tuning offset, confidence, and top-5
-/// candidates from a [`CqtSpectrogram`].
+/// Estimates the musical key, mode, tuning offset, confidence, top-5
+/// candidates, and contiguous key segments from a [`CqtSpectrogram`].
 pub fn estimate_key(cqt: &CqtSpectrogram) -> KeyEstimate {
     let tuning_offset_cents = estimate_tuning_offset_cents(cqt);
-    let dual = extract_dual_hpcp(cqt, tuning_offset_cents);
+    let harmonic = filter_harmonic_cqt(cqt);
+    let dual = extract_dual_hpcp_slice(&harmonic, tuning_offset_cents, 0, harmonic.frames.len());
 
+    let mut all_candidates = score_dual_chroma(&dual);
+    let (tonic, mode, confidence) = pick_top_key(&all_candidates);
+    let (relative_tonic, relative_mode) = relative_key(tonic, mode);
+    let segments = segment_keys(&harmonic, tuning_offset_cents, tonic, mode, confidence);
+
+    all_candidates.truncate(5);
+
+    KeyEstimate {
+        tonic,
+        mode,
+        relative_tonic,
+        relative_mode,
+        tuning_offset_cents,
+        confidence,
+        harmonic_energy_ratio: dual.harmonic_energy_ratio,
+        full_chroma: dual.full,
+        bass_chroma: dual.bass,
+        candidates: all_candidates,
+        segments,
+    }
+}
+
+/// Scores all 24 major/minor keys against a [`DualChroma`] vector and returns
+/// them sorted descending by combined score.
+fn score_dual_chroma(dual: &DualChroma) -> Vec<KeyCandidate> {
     let max_bass = dual
         .bass
         .iter()
@@ -56,9 +82,13 @@ pub fn estimate_key(cqt: &CqtSpectrogram) -> KeyEstimate {
     }
 
     all_candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+    all_candidates
+}
 
-    let (tonic, mode, confidence) = if let Some(top) = all_candidates.first() {
-        let second = all_candidates.get(1).map_or(0.0, |c| c.score);
+/// Extracts the top `(tonic, mode, confidence)` from sorted candidates.
+fn pick_top_key(candidates: &[KeyCandidate]) -> (PitchClass, Mode, f64) {
+    if let Some(top) = candidates.first() {
+        let second = candidates.get(1).map_or(0.0, |c| c.score);
         // Scale margin into [0, 1]; a 0.15 correlation+bass lead is very decisive.
         let margin = ((top.score - second) / 0.15).clamp(0.0, 1.0);
         let strength = top.full_score.clamp(0.0, 1.0);
@@ -66,23 +96,94 @@ pub fn estimate_key(cqt: &CqtSpectrogram) -> KeyEstimate {
         (top.tonic, top.mode, conf)
     } else {
         (PitchClass::C, Mode::Major, 0.0)
-    };
-
-    let (relative_tonic, relative_mode) = relative_key(tonic, mode);
-    all_candidates.truncate(5);
-
-    KeyEstimate {
-        tonic,
-        mode,
-        relative_tonic,
-        relative_mode,
-        tuning_offset_cents,
-        confidence,
-        harmonic_energy_ratio: dual.harmonic_energy_ratio,
-        full_chroma: dual.full,
-        bass_chroma: dual.bass,
-        candidates: all_candidates,
     }
+}
+
+/// Slides ~18-second windows across `harmonic` (9-second hop), smooths isolated
+/// 1-window flickers via 3-window majority vote, and merges consecutive windows
+/// sharing the same key into contiguous [`KeySegment`]s.
+fn segment_keys(
+    harmonic: &HarmonicCqt,
+    tuning_offset_cents: f64,
+    global_tonic: PitchClass,
+    global_mode: Mode,
+    global_conf: f64,
+) -> Vec<KeySegment> {
+    let total_frames = harmonic.frames.len();
+    let fps = harmonic.frame_rate;
+    if total_frames == 0 || fps <= 0.0 {
+        return Vec::new();
+    }
+    let total_secs = total_frames as f64 / fps;
+    let win_frames = (18.0 * fps).round() as usize;
+    let hop_frames = (9.0 * fps).round().max(1.0) as usize;
+
+    if total_frames < win_frames + hop_frames {
+        return vec![KeySegment {
+            start_secs: 0.0,
+            end_secs: total_secs,
+            tonic: global_tonic,
+            mode: global_mode,
+            confidence: global_conf,
+        }];
+    }
+
+    // Score overlapping 18s windows.
+    let mut raw_windows: Vec<(f64, f64, PitchClass, Mode, f64)> = Vec::new();
+    let mut start = 0;
+    while start + win_frames <= total_frames {
+        let end = start + win_frames;
+        let dual = extract_dual_hpcp_slice(harmonic, tuning_offset_cents, start, end);
+        let cands = score_dual_chroma(&dual);
+        let (t, m, c) = pick_top_key(&cands);
+        raw_windows.push((start as f64 / fps, end as f64 / fps, t, m, c));
+        start += hop_frames;
+    }
+
+    // 3-window median/majority smoothing removes single-window transition glitches.
+    let mut smoothed = raw_windows.clone();
+    for i in 1..raw_windows.len().saturating_sub(1) {
+        let prev = (raw_windows[i - 1].2, raw_windows[i - 1].3);
+        let curr = (raw_windows[i].2, raw_windows[i].3);
+        let next = (raw_windows[i + 1].2, raw_windows[i + 1].3);
+        if prev == next && curr != prev {
+            smoothed[i].2 = prev.0;
+            smoothed[i].3 = prev.1;
+        }
+    }
+
+    // Merge consecutive windows with the same key into contiguous segments.
+    let mut segments: Vec<KeySegment> = Vec::new();
+    for (idx, &(_, _, tonic, mode, conf)) in smoothed.iter().enumerate() {
+        let seg_start = if idx == 0 {
+            0.0
+        } else {
+            (idx as f64 * hop_frames as f64) / fps
+        };
+        let seg_end = if idx + 1 == smoothed.len() {
+            total_secs
+        } else {
+            ((idx + 1) as f64 * hop_frames as f64) / fps
+        };
+
+        if let Some(last) = segments.last_mut()
+            && last.tonic == tonic
+            && last.mode == mode
+        {
+            last.end_secs = seg_end;
+            last.confidence = 0.5 * (last.confidence + conf);
+        } else {
+            segments.push(KeySegment {
+                start_secs: seg_start,
+                end_secs: seg_end,
+                tonic,
+                mode,
+                confidence: conf,
+            });
+        }
+    }
+
+    segments
 }
 
 /// Returns the relative minor (for a major key) or relative major (for a minor key).
@@ -279,5 +380,36 @@ mod tests {
             est.mode,
             est.candidates
         );
+    }
+
+    #[test]
+    fn segments_detect_whole_step_modulation_from_em_to_f_sharp_minor() {
+        let sr = 22_050;
+        let engine = CqtEngine::new(sr);
+
+        // 4 repeats of 6s = 24s in Em, followed by 24s in F#m (like Helloween's Skyfall)
+        let em_block = synth_progression(PitchClass::E, Mode::Minor, 0.0);
+        let fsm_block = synth_progression(PitchClass::FSharp, Mode::Minor, 0.0);
+
+        let mut audio = Vec::with_capacity(em_block.len() * 8);
+        for _ in 0..4 {
+            audio.extend_from_slice(&em_block);
+        }
+        for _ in 0..4 {
+            audio.extend_from_slice(&fsm_block);
+        }
+
+        let cqt = engine.compute(&audio);
+        let est = estimate_key(&cqt);
+
+        assert!(
+            est.segments.len() >= 2,
+            "expected at least 2 key segments for modulation, got {:?}",
+            est.segments
+        );
+        let first = &est.segments[0];
+        let last = est.segments.last().unwrap();
+        assert_eq!((first.tonic, first.mode), (PitchClass::E, Mode::Minor));
+        assert_eq!((last.tonic, last.mode), (PitchClass::FSharp, Mode::Minor));
     }
 }

@@ -180,6 +180,24 @@ pub struct KeyCandidate {
     pub bass_score: f64,
 }
 
+/// A contiguous time segment with a detected musical key.
+///
+/// Tracks mid-song modulations (e.g. verse-to-chorus key changes in samba or
+/// whole-step modulations in progressive metal epics).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeySegment {
+    /// Segment start time in seconds.
+    pub start_secs: f64,
+    /// Segment end time in seconds.
+    pub end_secs: f64,
+    /// Detected tonic pitch class in this segment.
+    pub tonic: PitchClass,
+    /// Detected mode in this segment.
+    pub mode: Mode,
+    /// Segment confidence in `[0, 1]`.
+    pub confidence: f64,
+}
+
 /// Final musical key estimation result and diagnostic pitch profiles.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyEstimate {
@@ -203,6 +221,8 @@ pub struct KeyEstimate {
     pub bass_chroma: [f64; 12],
     /// Top ranked key candidates (up to 5) for diagnostics and disambiguation.
     pub candidates: Vec<KeyCandidate>,
+    /// Contiguous key segments across the track (reveals mid-song modulations).
+    pub segments: Vec<KeySegment>,
 }
 
 impl fmt::Display for KeyEstimate {

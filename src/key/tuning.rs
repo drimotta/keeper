@@ -21,9 +21,10 @@ pub fn estimate_tuning_offset_cents(cqt: &CqtSpectrogram) -> f64 {
         return 0.0;
     }
 
-    // Focus on C2..C6 (octaves 1..5) where pitch peaks are sharpest and least
-    // affected by low-end rumble or high-end cymbal wash.
-    let lo_bin = cqt.bins_per_octave.min(num_bins - 2).max(1);
+    // Focus on C3..C6 (octaves 2..5, ~130–1046 Hz) where melodic/guitar
+    // harmonics are sharpest and resonant low percussion (such as samba surdos
+    // at 65–100 Hz) cannot bias the A4 reference tuning estimate.
+    let lo_bin = (cqt.bins_per_octave * 2).min(num_bins - 2).max(1);
     let hi_bin = (cqt.bins_per_octave * 5).min(num_bins - 1);
 
     let mut sum_cos = 0.0_f64;
