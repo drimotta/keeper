@@ -114,15 +114,21 @@ pub fn compute_from_stft(spec: &ComplexSpectrogram) -> OnsetEnvelope {
         phase_raw[t] = s_phase;
     }
 
-    let low_sum: f64 = low_raw.iter().sum();
-    let mid_sum: f64 = mid_raw.iter().sum();
-    let high_sum: f64 = high_raw.iter().sum();
-    let total_sum = (low_sum + mid_sum + high_sum).max(1e-12);
+    // Normalize raw band flux by bin count (mean flux per bin) so the
+    // diagnostic ratio reflects spectral density rather than FFT bin width.
+    let low_bins = (low_end - low_start).max(1) as f64;
+    let mid_bins = (mid_end - low_end).max(1) as f64;
+    let high_bins = (high_end + 1 - mid_end).max(1) as f64;
+
+    let low_mean: f64 = low_raw.iter().sum::<f64>() / low_bins;
+    let mid_mean: f64 = mid_raw.iter().sum::<f64>() / mid_bins;
+    let high_mean: f64 = high_raw.iter().sum::<f64>() / high_bins;
+    let total_mean = (low_mean + mid_mean + high_mean).max(1e-12);
 
     let subband_energy = SubbandEnergy {
-        low_ratio: low_sum / total_sum,
-        mid_ratio: mid_sum / total_sum,
-        high_ratio: high_sum / total_sum,
+        low_ratio: low_mean / total_mean,
+        mid_ratio: mid_mean / total_mean,
+        high_ratio: high_mean / total_mean,
     };
 
     // Adaptive baseline removal (~0.35 s local mean) + RMS normalization per band

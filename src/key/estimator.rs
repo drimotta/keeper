@@ -5,7 +5,7 @@
 
 use crate::dsp::cqt::CqtSpectrogram;
 use crate::key::chroma::extract_dual_hpcp;
-use crate::key::templates::{pearson_correlation, rotated_template};
+use crate::key::templates::best_mode_correlation;
 use crate::key::tuning::estimate_tuning_offset_cents;
 use crate::key::{KeyCandidate, KeyEstimate, Mode, PitchClass};
 
@@ -43,8 +43,7 @@ pub fn estimate_key(cqt: &CqtSpectrogram) -> KeyEstimate {
             / max_bass;
 
         for mode in [Mode::Major, Mode::Minor] {
-            let tpl = rotated_template(tonic_idx, mode);
-            let full_score = pearson_correlation(&dual.full, &tpl);
+            let full_score = best_mode_correlation(&dual.full, tonic_idx, mode);
             let score = FULL_BAND_WEIGHT * full_score + (1.0 - FULL_BAND_WEIGHT) * bass_score;
             all_candidates.push(KeyCandidate {
                 tonic,
@@ -191,6 +190,94 @@ mod tests {
             (est.tuning_offset_cents - 35.0).abs() < 5.0,
             "expected ~+35 cents, got {:.2}",
             est.tuning_offset_cents
+        );
+    }
+
+    #[test]
+    fn detects_phrygian_metal_riff_as_tonic_minor_not_fifth_below() {
+        let sr = 22_050;
+        let engine = CqtEngine::new(sr);
+        let chord_len = (1.5 * f64::from(sr)) as usize;
+        // A Phrygian metal progression: Am -> Bb -> G -> Am (shares all notes with Dm)
+        let root_midi = 45.0_f64; // A2
+        let chords: [(f64, [f64; 3]); 4] = [
+            (0.0, [0.0, 3.0, 7.0]),  // Am (i)
+            (1.0, [0.0, 4.0, 7.0]),  // Bb (bII — Phrygian signature)
+            (10.0, [0.0, 4.0, 7.0]), // G (bVII)
+            (0.0, [0.0, 3.0, 7.0]),  // Am (i)
+        ];
+
+        let mut audio = Vec::with_capacity(chord_len * 4);
+        for (deg, triad) in chords {
+            let bass_hz = midi_to_hz(root_midi - 12.0 + deg, 0.0);
+            let hzs = [
+                midi_to_hz(root_midi + deg + triad[0], 0.0),
+                midi_to_hz(root_midi + deg + triad[1], 0.0),
+                midi_to_hz(root_midi + deg + triad[2], 0.0),
+            ];
+            for i in 0..chord_len {
+                let t = i as f64 / f64::from(sr);
+                let mut s = 0.55 * (2.0 * PI * bass_hz * t).sin();
+                for &hz in &hzs {
+                    s += 0.25 * (2.0 * PI * hz * t).sin();
+                }
+                audio.push((s * 1.6).tanh());
+            }
+        }
+
+        let cqt = engine.compute(&audio);
+        let est = estimate_key(&cqt);
+        assert_eq!(
+            (est.tonic, est.mode),
+            (PitchClass::A, Mode::Minor),
+            "A Phrygian should resolve to A minor, got {} {} (cands: {:?})",
+            est.tonic,
+            est.mode,
+            est.candidates
+        );
+    }
+
+    #[test]
+    fn detects_mixolydian_rock_progression_as_tonic_major() {
+        let sr = 22_050;
+        let engine = CqtEngine::new(sr);
+        let chord_len = (1.5 * f64::from(sr)) as usize;
+        // A Mixolydian classic rock progression: A -> G -> D -> A
+        let root_midi = 45.0_f64; // A2
+        let chords: [(f64, [f64; 3]); 4] = [
+            (0.0, [0.0, 4.0, 7.0]),  // A (I)
+            (10.0, [0.0, 4.0, 7.0]), // G (bVII)
+            (5.0, [0.0, 4.0, 7.0]),  // D (IV)
+            (0.0, [0.0, 4.0, 7.0]),  // A (I)
+        ];
+
+        let mut audio = Vec::with_capacity(chord_len * 4);
+        for (deg, triad) in chords {
+            let bass_hz = midi_to_hz(root_midi - 12.0 + deg, 0.0);
+            let hzs = [
+                midi_to_hz(root_midi + deg + triad[0], 0.0),
+                midi_to_hz(root_midi + deg + triad[1], 0.0),
+                midi_to_hz(root_midi + deg + triad[2], 0.0),
+            ];
+            for i in 0..chord_len {
+                let t = i as f64 / f64::from(sr);
+                let mut s = 0.55 * (2.0 * PI * bass_hz * t).sin();
+                for &hz in &hzs {
+                    s += 0.25 * (2.0 * PI * hz * t).sin();
+                }
+                audio.push((s * 1.4).tanh());
+            }
+        }
+
+        let cqt = engine.compute(&audio);
+        let est = estimate_key(&cqt);
+        assert_eq!(
+            (est.tonic, est.mode),
+            (PitchClass::A, Mode::Major),
+            "A Mixolydian should resolve to A major, got {} {} (cands: {:?})",
+            est.tonic,
+            est.mode,
+            est.candidates
         );
     }
 }

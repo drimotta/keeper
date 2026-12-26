@@ -27,6 +27,23 @@ pub const MAJOR_TEMPLATE: [f64; 12] = [
     3.6, // 11: Major 7th (vii°)
 ];
 
+/// Mixolydian major profile (`1, 2, 3, 4, 5, 6, b7`), common in classic rock
+/// (`I – bVII – IV` progressions such as Led Zeppelin and AC/DC).
+pub const MIXOLYDIAN_MAJOR_TEMPLATE: [f64; 12] = [
+    5.0, // 0: Tonic (I)
+    1.0, // 1: b2
+    3.2, // 2: Major 2nd
+    1.0, // 3: b3
+    4.3, // 4: Major 3rd
+    3.8, // 5: Perfect 4th (IV)
+    1.0, // 6: Tritone
+    4.6, // 7: Perfect 5th (V)
+    1.0, // 8: b6
+    3.3, // 9: Major 6th
+    3.7, // 10: Minor 7th (bVII)
+    1.8, // 11: Major 7th
+];
+
 /// Minor tonal profile relative to tonic = index 0 (`C minor`: C, D, Eb, F, G, Ab, Bb/B).
 pub const MINOR_TEMPLATE: [f64; 12] = [
     5.0, // 0: Tonic (i)
@@ -43,19 +60,57 @@ pub const MINOR_TEMPLATE: [f64; 12] = [
     2.6, // 11: Leading tone (harmonic minor V7)
 ];
 
-/// Rotates the base major or minor template so that `tonic_idx` (`0..12`)
-/// aligns with the template's tonic slot.
-pub fn rotated_template(tonic_idx: usize, mode: Mode) -> [f64; 12] {
-    let base = match mode {
-        Mode::Major => &MAJOR_TEMPLATE,
-        Mode::Minor => &MINOR_TEMPLATE,
-    };
+/// Phrygian minor profile (`1, b2, b3, 4, 5, b6, b7`), pervasive in modern and
+/// thrash metal. Without this template, `X Phrygian` shares all 7 scale tones
+/// with `(X - 7) minor` and is routinely misclassified a fifth below.
+pub const PHRYGIAN_MINOR_TEMPLATE: [f64; 12] = [
+    5.0, // 0: Tonic (i)
+    3.7, // 1: Minor 2nd (bII — signature Phrygian tension)
+    1.4, // 2: Major 2nd
+    4.2, // 3: Minor 3rd (III)
+    1.0, // 4: Major 3rd
+    3.8, // 5: Perfect 4th (iv)
+    1.2, // 6: b5
+    4.6, // 7: Perfect 5th (v)
+    3.5, // 8: Minor 6th (bVI)
+    1.0, // 9: Major 6th
+    3.5, // 10: Minor 7th (bVII)
+    1.6, // 11: Leading tone
+];
+
+/// Rotates an arbitrary 12-bin template so that `tonic_idx` (`0..12`) aligns
+/// with index 0 of `base`.
+pub fn rotate_profile(base: &[f64; 12], tonic_idx: usize) -> [f64; 12] {
     let mut out = [0.0_f64; 12];
     for (i, slot) in out.iter_mut().enumerate() {
         let rel = (i + 12 - (tonic_idx % 12)) % 12;
         *slot = base[rel];
     }
     out
+}
+
+/// Rotates the primary major or minor template so that `tonic_idx` (`0..12`)
+/// aligns with the template's tonic slot.
+pub fn rotated_template(tonic_idx: usize, mode: Mode) -> [f64; 12] {
+    let base = match mode {
+        Mode::Major => &MAJOR_TEMPLATE,
+        Mode::Minor => &MINOR_TEMPLATE,
+    };
+    rotate_profile(base, tonic_idx)
+}
+
+/// Computes the best analytical template correlation for `(tonic_idx, mode)`,
+/// checking both the primary scale (Ionian / Aeolian-harmonic) and its rock/metal
+/// modal counterpart (Mixolydian / Phrygian) with a slight tie-break preference
+/// (`0.97`) for the primary scale.
+pub fn best_mode_correlation(chroma: &[f64; 12], tonic_idx: usize, mode: Mode) -> f64 {
+    let (primary, modal) = match mode {
+        Mode::Major => (&MAJOR_TEMPLATE, &MIXOLYDIAN_MAJOR_TEMPLATE),
+        Mode::Minor => (&MINOR_TEMPLATE, &PHRYGIAN_MINOR_TEMPLATE),
+    };
+    let r_primary = pearson_correlation(chroma, &rotate_profile(primary, tonic_idx));
+    let r_modal = pearson_correlation(chroma, &rotate_profile(modal, tonic_idx)) * 0.97;
+    r_primary.max(r_modal)
 }
 
 /// Computes the Pearson correlation coefficient (`[-1.0, 1.0]`) between two
