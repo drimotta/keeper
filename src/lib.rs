@@ -4,3 +4,8 @@
 //! detection without statistical or machine-learning models.
 
 #![forbid(unsafe_code)]
+
+pub mod audio;
+pub mod error;
+
+pub use error::KeeperError;
