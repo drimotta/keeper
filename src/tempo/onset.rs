@@ -23,9 +23,13 @@ const LOG_GAMMA: f64 = 100.0;
 pub struct OnsetEnvelope {
     /// Combined, baseline-removed onset strength values per STFT frame.
     pub values: Vec<f64>,
+    /// Baseline-removed, RMS-normalized low-frequency (`20–150 Hz`) onset
+    /// envelope capturing kick drum / samba *surdo* pulse independently of
+    /// upper-band syncopation.
+    pub low_band: Vec<f64>,
     /// Envelope frame rate in frames per second.
     pub frame_rate: f64,
-    /// Relative raw onset energy across low/mid/high bands.
+    /// Relative mean-per-bin raw onset energy across low/mid/high bands.
     pub subband_energy: SubbandEnergy,
 }
 
@@ -44,6 +48,7 @@ pub fn compute_from_stft(spec: &ComplexSpectrogram) -> OnsetEnvelope {
     if num_frames < 3 {
         return OnsetEnvelope {
             values: vec![0.0; num_frames],
+            low_band: vec![0.0; num_frames],
             frame_rate,
             subband_energy: SubbandEnergy {
                 low_ratio: 0.0,
@@ -150,6 +155,7 @@ pub fn compute_from_stft(spec: &ComplexSpectrogram) -> OnsetEnvelope {
 
     OnsetEnvelope {
         values,
+        low_band: low_norm,
         frame_rate,
         subband_energy,
     }

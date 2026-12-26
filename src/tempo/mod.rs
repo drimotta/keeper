@@ -44,10 +44,14 @@ pub struct TempoEstimate {
     pub double_time_bpm: f64,
     /// Periodicity confidence in `[0, 1]` based on peak strength and margin.
     pub confidence: f64,
-    /// Fraction of ~10 s analysis windows agreeing with the global tempo (`[0, 1]`).
+    /// Fraction of ~10 s analysis windows agreeing within ±3% of the median tempo (`[0, 1]`).
     pub stability: f64,
+    /// 10th-percentile local tempo across ~10 s windows (captures tempo drift in non-click recordings).
+    pub drift_min_bpm: f64,
+    /// 90th-percentile local tempo across ~10 s windows (captures tempo drift / accelerando).
+    pub drift_max_bpm: f64,
     /// Top ranked BPM candidates (up to 5) for diagnostics and disambiguation.
     pub candidates: Vec<TempoCandidate>,
-    /// Raw onset energy split across low/mid/high bands.
+    /// Mean-per-bin raw onset energy split across low/mid/high bands.
     pub subband_energy: SubbandEnergy,
 }
