@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.csv
+.DS_Store

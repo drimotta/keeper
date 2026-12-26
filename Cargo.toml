@@ -1,0 +1,18 @@
+[package]
+name = "keeper"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pure signal-processing library for musical key and tempo (BPM) detection"
+publish = false
+
+[dependencies]
+rustfft = "6"
+symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav", "mp3", "flac"] }
+
+[lints.rust]
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
