@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 rustfft = "6"
-symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav", "mp3", "flac"] }
+symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav", "mp3", "flac", "aac", "isomp4"] }
 
 [lints.rust]
 missing_docs = "warn"
