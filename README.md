@@ -2,15 +2,16 @@
 
 > *Keeper of the Seven Keys* — keys A through G, seven of them.
 
-**Keeper** is a pure signal-processing Rust library and local diagnostic CLI
-that detects a song's **musical key** and **tempo (BPM)** from WAV, MP3, and
-FLAC audio—completely offline, with **no neural networks, no HMMs, and no
+**Keeper** is a pure signal-processing Rust library and CLI suite that detects a
+song's **musical key** and **tempo (BPM)** from WAV, MP3, FLAC, and AAC/M4A
+audio—completely offline, with **no neural networks, no HMMs, and no
 corpus-trained statistical models**.
 
 ## Highlights
 
 - **Pure Rust (`#![forbid(unsafe_code)]`)**: Zero C/FFI or system-library
-  dependencies (`symphonia` for WAV/MP3/FLAC decoding, `rustfft` for FFTs).
+  dependencies (`symphonia` for WAV/MP3/FLAC/AAC/M4A decoding, `rustfft` for
+  FFTs).
 - **Tempo (BPM) pipeline**:
   - Multi-band log-compressed spectral flux + complex-domain phase deviation
     (resilient to brickwall-limited modern metal masters).
@@ -70,6 +71,30 @@ fn main() -> Result<(), keeper::KeeperError> {
 In-memory bytes (`analyze_bytes`) and raw mono `f64` PCM (`analyze_samples` /
 `analyze_buffer`) are also supported.
 
+## Machine-readable CLI (`keeper`)
+
+`keeper` reads audio bytes from `stdin` (up to 50 MiB, with an optional
+`--ext` format hint) or from `--file <PATH>` and emits a single compact JSON
+line on `stdout`—designed for subprocess integration with web backends or other
+host apps without C/FFI bindings.
+
+```bash
+# Analyze a file on disk:
+cargo run --release --bin keeper -- --file /path/to/song.flac
+
+# Pipe audio bytes via stdin (with optional container/codec hint):
+cargo run --release --bin keeper -- --ext m4a < /path/to/song.m4a
+```
+
+Example JSON output:
+
+```json
+{"bpm":160.39,"bpmConfidence":0.4400,"key":"Bm","keyConfidence":0.8300,"tuningOffsetCents":1.90,"durationSecs":334.40}
+```
+
+Exit codes: `0` on success, `1` on read/decode/analysis error, `2` on invalid
+arguments.
+
 ## Local diagnostic CLI (`keeper-bench`)
 
 `keeper-bench` evaluates local audio files and prints compact DSP diagnostics
@@ -103,11 +128,12 @@ src/
 ├── lib.rs              # Public API re-exports
 ├── analyzer.rs         # Reusable Analyzer facade
 ├── error.rs            # Typed KeeperError
-├── audio/              # symphonia WAV/MP3/FLAC decoder, DC blocker, anti-aliased resampler
+├── audio/              # symphonia WAV/MP3/FLAC/AAC/M4A decoder, DC blocker, anti-aliased resampler
 ├── dsp/                # Windows, STFT, 2D median HPSS, octave-decimated CQT
 ├── tempo/              # Multi-band onset envelope, comb estimator, windowed tempogram
 ├── key/                # A4 tuning, dual CQT HPCP, analytical/modal templates, segmentation
 └── bin/
+    ├── keeper.rs       # Machine-readable JSON CLI (stdin or --file)
     └── keeper-bench.rs # Local-only evaluation and diagnostic CLI
 ```
 
