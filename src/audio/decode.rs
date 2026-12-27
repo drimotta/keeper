@@ -32,13 +32,52 @@ pub fn decode_file(path: impl AsRef<Path>) -> Result<AudioBuffer, KeeperError> {
 }
 
 /// Decodes audio bytes from memory with an optional file-extension hint
-/// (e.g. `"wav"`, `"mp3"`, `"flac"`).
-pub fn decode_bytes(bytes: Vec<u8>, extension_hint: Option<&str>) -> Result<AudioBuffer, KeeperError> {
+/// (e.g. `"wav"`, `"mp3"`, `"flac"`, `"m4a"`).
+pub fn decode_bytes(mut bytes: Vec<u8>, extension_hint: Option<&str>) -> Result<AudioBuffer, KeeperError> {
+    // Strip leading ID3v2 tags before probing: keeper only uses PCM audio, and
+    // symphonia 0.5 fails with "out of bounds" on 0-byte ID3v2.4 headers
+    // commonly emitted by streaming preview CDNs (e.g. Deezer).
+    let skip = leading_id3v2_len(&bytes);
+    if skip > 0 && skip < bytes.len() {
+        bytes.drain(..skip);
+    }
     let mut hint = Hint::new();
     if let Some(ext) = extension_hint {
         hint.with_extension(ext);
     }
     decode_source(Box::new(Cursor::new(bytes)), hint)
+}
+
+/// Returns the total byte length of any leading ID3v2 tag(s) at the start of
+/// `bytes`, or `0` if none are present or if the header is malformed.
+fn leading_id3v2_len(bytes: &[u8]) -> usize {
+    let mut offset = 0;
+    while bytes.len().saturating_sub(offset) >= 10 {
+        let hdr = &bytes[offset..offset + 10];
+        if &hdr[0..3] != b"ID3" || hdr[3] == 0xFF || hdr[4] == 0xFF {
+            break;
+        }
+        // ID3v2 tag size is a 28-bit syncsafe integer (MSB of each byte must be 0).
+        if (hdr[6] | hdr[7] | hdr[8] | hdr[9]) & 0x80 != 0 {
+            break;
+        }
+        let payload = ((hdr[6] as usize) << 21)
+            | ((hdr[7] as usize) << 14)
+            | ((hdr[8] as usize) << 7)
+            | (hdr[9] as usize);
+        let footer = if hdr[5] & 0x10 != 0 { 10 } else { 0 };
+        let Some(tag_len) = 10_usize
+            .checked_add(payload)
+            .and_then(|n| n.checked_add(footer))
+        else {
+            break;
+        };
+        if offset + tag_len > bytes.len() {
+            break;
+        }
+        offset += tag_len;
+    }
+    offset
 }
 
 /// Shared `symphonia` probe-and-decode loop for any [`MediaSource`].
@@ -195,5 +234,13 @@ mod tests {
     fn rejects_non_audio_bytes() {
         let err = decode_bytes(b"not an audio file".to_vec(), Some("wav"));
         assert!(matches!(err, Err(KeeperError::Decode(_))));
+    }
+
+    #[test]
+    fn measures_zero_byte_id3v24_header() {
+        // Deezer 30s MP3 previews begin with an empty 10-byte ID3v2.4 header.
+        let mut data = b"ID3\x04\x00\x00\x00\x00\x00\x00".to_vec();
+        data.extend_from_slice(b"\xff\xfb\x92\x64");
+        assert_eq!(leading_id3v2_len(&data), 10);
     }
 }
